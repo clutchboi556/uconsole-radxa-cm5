@@ -1,0 +1,4 @@
+type            = scripted
+command         = /usr/local/bin/clock-step.sh
+depends-on      = network-online
+before          = time-sync.target

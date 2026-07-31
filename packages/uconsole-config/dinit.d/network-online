@@ -1,0 +1,4 @@
+type            = scripted
+command         = /usr/bin/nm-online -q -t 45
+depends-on      = NetworkManager
+before          = time-sync.target

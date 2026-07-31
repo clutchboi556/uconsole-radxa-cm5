@@ -1,0 +1,2 @@
+#!/bin/sh
+[ -n "$1" ] && echo "$1" > /sys/fs/cgroup/background/cgroup.procs 2>/dev/null

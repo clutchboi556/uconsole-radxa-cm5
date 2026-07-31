@@ -1,0 +1,5 @@
+type       = scripted
+command    = /usr/local/bin/bt-load
+logfile    = /var/log/dinit/bluetooth-mt7961.log
+waits-for  = NetworkManager
+restart    = false

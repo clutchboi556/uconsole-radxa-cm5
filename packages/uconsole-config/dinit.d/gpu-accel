@@ -1,0 +1,5 @@
+type            = scripted
+command         = /usr/local/bin/gpu-accel-guard
+logfile         = /var/log/dinit/gpu-accel.log
+depends-on      = udevd
+restart         = false

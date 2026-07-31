@@ -1,0 +1,47 @@
+#!/bin/bash
+# Power the wired eth0 NIC fully off/on. "off" UNBINDS the GMAC driver, which
+# removes the netdev and powers the RTL8211F PHY down (RJ45 LEDs go dark, no idle
+# draw) -- far more than `ip link down`, which leaves the PHY alive for WoL. "on"
+# rebinds; NetworkManager re-manages and DHCPs (as the pinned 02:C0:FF:EE:00:01)
+# once a cable provides carrier.
+#
+# State is remembered across reboots: on/off write /var/lib/eth-toggle/state, and
+# `restore` (run at boot by the eth-restore dinit service) reapplies it. Default
+# is ON (the driver binds by itself at boot), so only a saved "off" does anything.
+set -u
+IF=eth0
+DRV=/sys/bus/platform/drivers/rk_gmac-dwmac
+DEV=fe1c0000.ethernet
+STATE=/var/lib/eth-toggle/state
+present() { [ -e "/sys/class/net/$IF" ]; }
+is_on() { present && [ $(( $(cat "/sys/class/net/$IF/flags") & 1 )) -eq 1 ]; }
+save() { mkdir -p "${STATE%/*}" 2>/dev/null; printf '%s\n' "$1" > "$STATE" 2>/dev/null; }
+
+case "${1:-status}" in
+  on)
+    present || echo "$DEV" > "$DRV/bind" 2>/dev/null
+    for _ in $(seq 1 15); do present && break; sleep 0.2; done
+    nmcli device set "$IF" managed yes >/dev/null 2>&1
+    ip link set "$IF" up 2>/dev/null
+    save on
+    ;;
+  off)
+    nmcli device disconnect "$IF" >/dev/null 2>&1
+    present && echo "$DEV" > "$DRV/unbind" 2>/dev/null
+    save off
+    ;;
+  toggle)
+    if is_on; then "$0" off; else "$0" on; fi
+    ;;
+  restore)
+    # reapply the saved state at boot; default ON (driver binds itself)
+    saved=$(cat "$STATE" 2>/dev/null || echo on)
+    if [ "$saved" = off ]; then
+      for _ in $(seq 1 25); do present && break; sleep 0.2; done   # wait for driver bind
+      "$0" off
+    fi
+    ;;
+  status) : ;;
+  *) echo "usage: $0 {on|off|toggle|restore|status}" >&2; exit 2 ;;
+esac
+is_on && echo on || echo off

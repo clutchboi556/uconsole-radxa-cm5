@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Mirror the display's power state onto the uConsole keyboard backlight.
+
+The keyboard is a QMK device whose backlight lives entirely in the MCU, so the
+only way to reach it is a raw-HID report (usage page 0xFF60) handled by
+raw_hid_receive() in the keymap.
+
+Why this polls instead of blocking on poll(): the backlight class only calls
+sysfs_notify() for writes that come in through sysfs itself. A DPMS blank goes
+through DRM -> backlight_update_status(), which changes bl_power WITHOUT
+generating a notification -- measured on this box 2026-07-19, poll() on both
+actual_brightness and bl_power stayed silent across a full DRM off/on cycle.
+So there is no event to block on and a 1 Hz sample is the honest option. It
+costs one open+read per second, and the lag is on the keyboard backlight, not
+on anything the user is waiting to look at.
+"""
+
+import os
+import glob
+import time
+import sys
+
+BL = "/sys/class/backlight/backlight"
+POLL_SEC = 1.0
+
+# raw HID protocol, matching the keymap handler
+CMD_DISPLAY = 0x01
+REPORT_SIZE = 32
+
+# QMK raw HID report descriptor begins: 06 60 FF (usage page 0xFF60)
+RAW_HID_SIGNATURE = bytes([0x06, 0x60, 0xFF])
+
+
+def find_raw_hid():
+    """Return the /dev/hidrawN path for the QMK raw-HID interface, or None."""
+    for node in sorted(glob.glob("/sys/class/hidraw/hidraw*")):
+        desc = os.path.join(node, "device", "report_descriptor")
+        try:
+            with open(desc, "rb") as f:
+                if f.read(3) == RAW_HID_SIGNATURE:
+                    return "/dev/" + os.path.basename(node)
+        except OSError:
+            continue
+    return None
+
+
+def display_is_on():
+    """True if the panel is lit.
+
+    bl_power != 0 means the DRM/DPMS path powered the backlight down.
+    brightness 0 means something dimmed it all the way to black. Either way
+    there is nothing to see, so the keys should be dark too.
+    """
+    try:
+        with open(os.path.join(BL, "bl_power")) as f:
+            if int(f.read().strip()) != 0:
+                return False
+        with open(os.path.join(BL, "actual_brightness")) as f:
+            return int(f.read().strip()) != 0
+    except (OSError, ValueError):
+        return True  # unknown -> leave the keyboard alone
+
+
+def send(dev, on):
+    report = bytearray(REPORT_SIZE)
+    report[0] = CMD_DISPLAY
+    report[1] = 1 if on else 0
+    with open(dev, "wb", buffering=0) as f:
+        f.write(bytes(report))
+
+
+def main():
+    dev = None
+    last = None
+    while True:
+        if dev is None or not os.path.exists(dev):
+            # Device absent on boot, and re-enumerates after every reflash.
+            dev = find_raw_hid()
+            last = None  # force a resend so the keyboard resyncs
+            if dev is None:
+                time.sleep(POLL_SEC)
+                continue
+
+        state = display_is_on()
+        if state != last:
+            try:
+                send(dev, state)
+                last = state
+            except OSError as e:
+                print(f"write to {dev} failed: {e}", file=sys.stderr, flush=True)
+                dev = None
+        time.sleep(POLL_SEC)
+
+
+if __name__ == "__main__":
+    main()

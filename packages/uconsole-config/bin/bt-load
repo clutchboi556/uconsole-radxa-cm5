@@ -1,0 +1,7 @@
+#!/bin/sh
+# Load the MT7961 Bluetooth side AFTER boot has settled.
+# The modprobe blacklist stays in place on purpose: it means a failure here
+# can never make the box unbootable. Undo: sudo dinitctl disable bluetooth-mt7961
+/usr/bin/modprobe btmtk
+/usr/bin/modprobe btusb
+exit 0

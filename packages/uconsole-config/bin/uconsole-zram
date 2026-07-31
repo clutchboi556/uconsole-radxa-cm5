@@ -1,0 +1,14 @@
+#!/bin/sh
+DEV=/dev/zram0
+case "$1" in
+start)
+	modprobe zram 2>/dev/null || true
+	[ -b "$DEV" ] || exit 0
+	echo zstd > /sys/block/zram0/comp_algorithm 2>/dev/null || true
+	MEM_KB=$(awk '/MemTotal/{print $2}' /proc/meminfo)
+	echo $(( MEM_KB / 2 * 1024 )) > /sys/block/zram0/disksize
+	mkswap "$DEV" >/dev/null 2>&1
+	swapon -p 100 "$DEV"
+	;;
+stop) swapoff "$DEV" 2>/dev/null || true ;;
+esac

@@ -1,0 +1,7 @@
+# keyd - key remapping daemon.
+# Provides the uConsole's Moonlight shortcut chords (hold A + letter).
+# Config: /etc/keyd/default.conf   Panic kill: backspace+escape+enter
+type            = process
+command         = /usr/bin/keyd
+smooth-recovery = true
+logfile         = /var/log/dinit/keyd.log

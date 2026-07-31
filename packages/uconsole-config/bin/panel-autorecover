@@ -1,0 +1,34 @@
+#!/bin/sh
+# CWU50 DSI panel wedges from a cold power-on; a warm reboot recovers it -- but
+# recovery is probabilistic and can take several tries, so if the panel failed
+# to initialise this boot, trigger a warm reboot (sysrq b), up to MAX times.
+# Bounded by a counter so it can never loop forever.
+FLAG=/var/lib/panel-autorecover.count
+MAX=6
+OK="panel id (reg 0x04) = 0x39"
+FAIL="failed to exit sleep mode"
+
+# Wait up to ~30s for the panel probe to reach a verdict.
+n=0
+while [ "$n" -lt 30 ]; do
+    if dmesg 2>/dev/null | grep -qF "$OK";   then rm -f "$FLAG"; exit 0; fi
+    if dmesg 2>/dev/null | grep -qF "$FAIL"; then break; fi
+    n=$((n + 1)); sleep 1
+done
+
+# Final success re-check to avoid a race.
+if dmesg 2>/dev/null | grep -qF "$OK"; then rm -f "$FLAG"; exit 0; fi
+
+# Panel failed. Do a bounded warm-reboot (sysrq b), which reliably recovers it.
+count=$(cat "$FLAG" 2>/dev/null || echo 0)
+case "$count" in ""|*[!0-9]*) count=0;; esac
+if [ "$count" -lt "$MAX" ]; then
+    echo $((count + 1)) > "$FLAG"; sync
+    logger -t panel-autorecover "panel failed to init; warm-rebooting to recover (attempt $((count + 1))/$MAX)" 2>/dev/null
+    sleep 1
+    echo b > /proc/sysrq-trigger
+else
+    rm -f "$FLAG"
+    logger -t panel-autorecover "panel still failing after $MAX retries; giving up" 2>/dev/null
+fi
+exit 0

@@ -1,0 +1,18 @@
+#!/bin/sh
+# Pet the RK3588 hardware watchdog.  While this loop runs the watchdog is kept
+# alive; if this process -- or the whole system -- stops making progress (a hard
+# hang, incl. a stuck reboot/shutdown), petting stops and the SoC auto-resets
+# after the watchdog timeout, recovering without a battery pull.
+WD=/dev/watchdog
+if [ ! -e "$WD" ]; then
+	logger -t watchdog-pet "no $WD (watchdog node not enabled?); exiting" 2>/dev/null
+	exit 0
+fi
+# Open once; a plain write pets dw_wdt.  We deliberately never write the magic
+# 'V', so if we are killed (e.g. at shutdown) the watchdog keeps counting and
+# still catches a hung reboot.
+exec 3>"$WD"
+logger -t watchdog-pet "hardware watchdog armed" 2>/dev/null
+while printf '.' >&3 2>/dev/null; do
+	sleep 5
+done

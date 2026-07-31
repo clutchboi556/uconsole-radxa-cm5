@@ -1,0 +1,6 @@
+type            = process
+command         = /usr/lib/bluetooth/bluetoothd
+logfile         = /var/log/dinit/bluetoothd.log
+depends-on      = bluetooth-mt7961
+restart         = true
+smooth-recovery = true

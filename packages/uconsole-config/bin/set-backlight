@@ -1,0 +1,9 @@
+#!/bin/sh
+# Set the uConsole backlight brightness (0..max). Invoked via NOPASSWD sudo by
+# the idle daemon so it never depends on sysfs file permissions / udev timing.
+BL=/sys/class/backlight/backlight
+v="$1"
+case "$v" in ''|*[!0-9]*) exit 1;; esac
+max=$(cat "$BL/max_brightness" 2>/dev/null || echo 9)
+[ "$v" -gt "$max" ] && v="$max"
+printf '%s\n' "$v" > "$BL/brightness"
