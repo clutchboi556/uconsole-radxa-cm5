@@ -1,0 +1,414 @@
+From cdd7243d7b5bdb4a49da782816912c149fde0a84 Mon Sep 17 00:00:00 2001
+From: clutchboi556 <116775587+clutchboi556@users.noreply.github.com>
+Date: Thu, 30 Jul 2026 23:34:41 -0500
+Subject: [PATCH 3/8] arm64: dts: rockchip: add Radxa CM5 ClockworkPi uConsole
+ carrier
+
+Mainline ships rk3588s-radxa-cm5.dtsi (the SoM) but not the uConsole
+carrier board. This adds it, on top of the upstream SoM include.
+
+Covers: CWU50 DSI panel + VOP2 routing, OCP8178 backlight, AXP221 PMIC
+(battery/charger/power key), gmac1 wired ethernet, and PCIe pcie2x1l2 +
+combphy0 + vcc3v3_pcie for the M.2 NVMe slot.
+
+Also deletes 'system-power-controller' from the RK806. Otherwise
+rk808_power_off() runs first at POWER_OFF_PREPARE and kills the SoC before
+the AXP221 handler can cut board power, leaving the rails energised.
+---
+ arch/arm64/boot/dts/rockchip/Makefile         |   1 +
+ .../rockchip/rk3588s-radxa-cm5-uconsole.dts   | 371 ++++++++++++++++++
+ 2 files changed, 372 insertions(+)
+ create mode 100644 arch/arm64/boot/dts/rockchip/rk3588s-radxa-cm5-uconsole.dts
+
+diff --git a/arch/arm64/boot/dts/rockchip/Makefile b/arch/arm64/boot/dts/rockchip/Makefile
+index cb55c6b70..a7c69812b 100644
+--- a/arch/arm64/boot/dts/rockchip/Makefile
++++ b/arch/arm64/boot/dts/rockchip/Makefile
+@@ -223,6 +223,7 @@ dtb-$(CONFIG_ARCH_ROCKCHIP) += rk3588s-orangepi-5.dtb
+ dtb-$(CONFIG_ARCH_ROCKCHIP) += rk3588s-orangepi-5b.dtb
+ dtb-$(CONFIG_ARCH_ROCKCHIP) += rk3588s-orangepi-cm5-base.dtb
+ dtb-$(CONFIG_ARCH_ROCKCHIP) += rk3588s-radxa-cm5-io.dtb
++dtb-$(CONFIG_ARCH_ROCKCHIP) += rk3588s-radxa-cm5-uconsole.dtb
+ dtb-$(CONFIG_ARCH_ROCKCHIP) += rk3588s-roc-pc.dtb
+ dtb-$(CONFIG_ARCH_ROCKCHIP) += rk3588s-rock-5a.dtb
+ dtb-$(CONFIG_ARCH_ROCKCHIP) += rk3588s-rock-5c.dtb
+diff --git a/arch/arm64/boot/dts/rockchip/rk3588s-radxa-cm5-uconsole.dts b/arch/arm64/boot/dts/rockchip/rk3588s-radxa-cm5-uconsole.dts
+new file mode 100644
+index 000000000..555b0ca06
+--- /dev/null
++++ b/arch/arm64/boot/dts/rockchip/rk3588s-radxa-cm5-uconsole.dts
+@@ -0,0 +1,371 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/*
++ * ClockworkPi uConsole with Radxa CM5 (RK3588S) — mainline bring-up DT.
++ *
++ * Phase-1 HEADLESS target: SoC + PMIC (from the CM5 module .dtsi) + SD card
++ * root + USB host0 for the internal hub / MT7961 WiFi. NO panel/DSI/VOP/HDMI
++ * yet (that is Phase 2). USB0 is forced to plain host mode with a simple PHY,
++ * deliberately WITHOUT the USB-C role-switch/orientation machinery that the
++ * upstream radxa-cm5-io board uses (fusb302) — the uConsole has no Type-C
++ * controller, and that mismatch hard-hangs the SoC on USB traffic.
++ */
++
++/dts-v1/;
++
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/interrupt-controller/irq.h>
++#include <dt-bindings/pinctrl/rockchip.h>
++#include <dt-bindings/soc/rockchip,vop2.h>
++#include "rk3588s.dtsi"
++#include "rk3588s-radxa-cm5.dtsi"
++
++/ {
++	model = "ClockworkPi uConsole (Radxa CM5)";
++	compatible = "clockworkpi,uconsole-cm5", "radxa,cm5", "rockchip,rk3588s";
++
++	aliases {
++		mmc1 = &sdmmc;
++	};
++
++	/*
++	 * Board-level input regulators the CM5 module .dtsi expects the carrier
++	 * to provide. Modeled as always-on fixed rails for bring-up.
++	 */
++	vcc12v_dcin: vcc12v-dcin-regulator {
++		compatible = "regulator-fixed";
++		regulator-name = "vcc12v_dcin";
++		regulator-always-on;
++		regulator-boot-on;
++		regulator-min-microvolt = <12000000>;
++		regulator-max-microvolt = <12000000>;
++	};
++
++	vcc5v0_sys: vcc5v0-sys-regulator {
++		compatible = "regulator-fixed";
++		regulator-name = "vcc5v0_sys";
++		regulator-always-on;
++		regulator-boot-on;
++		regulator-min-microvolt = <5000000>;
++		regulator-max-microvolt = <5000000>;
++		vin-supply = <&vcc12v_dcin>;
++	};
++
++	vcc_3v3_s0: vcc-3v3-s0-regulator {
++		compatible = "regulator-fixed";
++		regulator-name = "vcc_3v3_s0";
++		regulator-always-on;
++		regulator-boot-on;
++		regulator-min-microvolt = <3300000>;
++		regulator-max-microvolt = <3300000>;
++		vin-supply = <&vcc5v0_sys>;
++	};
++
++	/*
++	 * 3V3 rail for the M.2 NVMe slot (pcie2x1l2). GPIO-switched exactly as the
++	 * upstream radxa-cm5-io board wires it (gpio1 RK_PD3, active-high, 50ms
++	 * settle). Feeds &pcie2x1l2 below.
++	 */
++	vcc3v3_pcie: vcc3v3-pcie-regulator {
++		compatible = "regulator-fixed";
++		regulator-name = "vcc3v3_pcie2x1l2";
++		regulator-min-microvolt = <3300000>;
++		regulator-max-microvolt = <3300000>;
++		enable-active-high;
++		gpios = <&gpio1 RK_PD3 GPIO_ACTIVE_HIGH>;
++		startup-delay-us = <50000>;
++		vin-supply = <&vcc5v0_sys>;
++	};
++
++	/* CWU50 panel backlight — OCP8178 one-wire GPIO dimmer */
++	ocp8178_backlight: backlight {
++		compatible = "ocp8178-backlight";
++		backlight-control-gpios = <&gpio1 RK_PB1 GPIO_ACTIVE_HIGH>;
++		default-brightness = <5>;
++	};
++
++	/* uConsole battery: 2x 18650 (2x3350mAh) via the AXP221 charger */
++	battery: battery {
++		compatible = "simple-battery";
++		device-chemistry = "lithium-ion";
++		constant-charge-current-max-microamp = <2100000>;
++		voltage-max-design-microvolt = <4200000>;
++		re-charge-voltage-microvolt = <4000000>;
++		voltage-min-design-microvolt = <3300000>;
++		energy-full-design-microwatt-hours = <24790000>;
++		charge-full-design-microamp-hours = <6700000>;
++	};
++};
++
++/* microSD card — Phase-1 rootfs lives here (root=PARTUUID=...) */
++&sdmmc {
++	bus-width = <4>;
++	cap-mmc-highspeed;
++	cap-sd-highspeed;
++	disable-wp;
++	no-sdio;
++	sd-uhs-sdr104;
++	pinctrl-names = "default";
++	pinctrl-0 = <&sdmmc_bus4 &sdmmc_clk &sdmmc_cmd &sdmmc_det>;
++	vmmc-supply = <&vcc_3v3_s3>;
++	vqmmc-supply = <&vccio_sd_s0>;
++	status = "okay";
++};
++
++/*
++ * USB3 OTG0 controller (fc000000) — the uConsole's internal USB hub and the
++ * MediaTek MT7961 WiFi dongle hang off this port. Force plain HOST mode and
++ * bring up the USB2 + USB3 PHYs directly, with NO usb-role-switch / Type-C
++ * orientation (which is what stalls under the upstream io.dtb).
++ */
++&u2phy0 {
++	status = "okay";
++};
++
++&u2phy0_otg {
++	status = "okay";
++};
++
++&usbdp_phy0 {
++	status = "okay";
++};
++
++&usb_host0_ehci {
++	status = "okay";
++};
++
++&usb_host0_ohci {
++	status = "okay";
++};
++
++&usb_host0_xhci {
++	dr_mode = "host";
++	status = "okay";
++};
++
++/*
++ * Wired gigabit ethernet (2026-07-21). The RJ45 on the HackerGadgets AIO v2
++ * expansion is the RK3588S native GMAC1 (ethernet@fe1c0000) driving an external
++ * RGMII PHY. The Radxa CM5 module .dtsi already supplies the full gmac1 config
++ * (rgmii-id, gmac1_* pinctrl, phy-supply, clock_in_out) plus rgmii_phy1 @mdio1
++ * addr 0x1 -- exactly like the radxa-cm5-io reference board, which enables it
++ * with only this status flip. Our Phase-1 headless DT never enabled it; the
++ * working 6.1 BSP did. This restores eth0.
++ */
++&gmac1 {
++	status = "okay";
++};
++
++/*
++ * M.2 NVMe SSD (2026-07-23). The Radxa CM5's M.2 key-M slot is the RK3588S
++ * PCIe 2.1 x1 controller pcie2x1l2 (fe190000) routed through naneng combphy0.
++ * Both the mainline radxa-cm5-io and the 6.1 BSP enable it identically -- the
++ * module .dtsi already supplies the pcie2x1l2/combphy0_ps register/clock/reset
++ * plumbing, so the carrier only supplies the 3V3 supply + PERST# reset gpio and
++ * flips status. Our Phase-1 headless DT never enabled PCIe at all (empty PCI
++ * bus, no /dev/nvme). This lights up NVMe so it can be an install-root target.
++ */
++&combphy0_ps {
++	status = "okay";
++};
++
++&pcie2x1l2 {
++	reset-gpios = <&gpio3 RK_PD1 GPIO_ACTIVE_HIGH>;
++	vpcie3v3-supply = <&vcc3v3_pcie>;
++	status = "okay";
++};
++
++/*
++ * AXP221 secondary PMIC on i2c8 — the uConsole's battery charger / fuel gauge
++ * and the display/audio power rails. Gives /sys/class/power_supply/axp20x-*.
++ */
++&i2c8 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&i2c8m2_xfer>;
++	status = "okay";
++
++	axp22x: pmic@34 {
++		compatible = "x-powers,axp221";
++		reg = <0x34>;
++		interrupt-controller;
++		#interrupt-cells = <1>;
++		interrupt-parent = <&gpio0>;
++		interrupts = <RK_PD0 IRQ_TYPE_EDGE_FALLING>;
++
++		regulators {
++			x-powers,dcdc-freq = <3000>;
++
++			reg_aldo1: aldo1 {
++				regulator-always-on;
++				regulator-min-microvolt = <3300000>;
++				regulator-max-microvolt = <3300000>;
++				regulator-name = "audio-vdd";
++			};
++
++			reg_aldo2: aldo2 {
++				regulator-always-on;
++				regulator-min-microvolt = <3300000>;
++				regulator-max-microvolt = <3300000>;
++				regulator-name = "display-vcc";
++			};
++
++			reg_dldo2: dldo2 {
++				regulator-always-on;
++				regulator-min-microvolt = <3300000>;
++				regulator-max-microvolt = <3300000>;
++				regulator-name = "dldo2";
++			};
++
++			reg_dldo3: dldo3 {
++				regulator-always-on;
++				regulator-min-microvolt = <3300000>;
++				regulator-max-microvolt = <3300000>;
++				regulator-name = "dldo3";
++			};
++
++			reg_dldo4: dldo4 {
++				regulator-always-on;
++				regulator-min-microvolt = <3300000>;
++				regulator-max-microvolt = <3300000>;
++				regulator-name = "dldo4";
++			};
++		};
++
++		battery_power_supply: battery-power-supply {
++			compatible = "x-powers,axp221-battery-power-supply";
++			monitored-battery = <&battery>;
++		};
++
++		ac_power_supply: ac-power-supply {
++			compatible = "x-powers,axp221-ac-power-supply";
++		};
++	};
++};
++
++/*
++ * Display: CWU50 MIPI-DSI panel on DSI1, driven by VOP2 video port 3 through
++ * the Samsung MIPI DCPHY1. Mirrors the vendor BSP routing (vp3 -> dsi1), but
++ * expressed as a mainline VOP2 endpoint graph (cf. rk3588s-gameforce-ace).
++ */
++&mipidcphy1 {
++	status = "okay";
++};
++
++&vop {
++	status = "okay";
++};
++
++&vop_mmu {
++	status = "okay";
++};
++
++&dsi1 {
++	#address-cells = <1>;
++	#size-cells = <0>;
++	status = "okay";
++
++	panel_cwu50: panel@0 {
++		compatible = "cw,cwu50";
++		reg = <0>;
++		backlight = <&ocp8178_backlight>;
++		reset-gpios = <&gpio1 RK_PB4 GPIO_ACTIVE_HIGH>;
++		rotation = <90>;
++
++		port {
++			panel_in_dsi1: endpoint {
++				remote-endpoint = <&dsi1_out_panel>;
++			};
++		};
++	};
++};
++
++&dsi1_in {
++	dsi1_in_vp3: endpoint {
++		remote-endpoint = <&vp3_out_dsi1>;
++	};
++};
++
++&dsi1_out {
++	dsi1_out_panel: endpoint {
++		remote-endpoint = <&panel_in_dsi1>;
++	};
++};
++
++&vp3 {
++	#address-cells = <1>;
++	#size-cells = <0>;
++
++	vp3_out_dsi1: endpoint@ROCKCHIP_VOP2_EP_MIPI1 {
++		reg = <ROCKCHIP_VOP2_EP_MIPI1>;
++		remote-endpoint = <&dsi1_in_vp3>;
++	};
++};
++
++/* Hardware watchdog — auto-reset on hangs (no battery pull) */
++&wdt {
++	status = "okay";
++};
++
++/*
++ * Thermal (2026-07-21). Enable the TSADC so the SoC's cpu/package thermal zones
++ * — defined in rk3588-base.dtsi with 85 C alert / 115 C critical trips and
++ * cpufreq cooling-maps — actually come alive. Our Phase-1 headless DT never
++ * enabled it, so there was NO CPU temperature and NO thermal throttling at all
++ * (fanless board, uncapped to 2.4 GHz on AC = unprotected). Reference boards
++ * (coolpi-cm5, orangepi-5) enable it with exactly this bare status flip.
++ */
++&tsadc {
++	status = "okay";
++};
++
++/*
++ * Debug UART (uart2) on the soldered console pads — GPIO0_B5/B6 (m0 mux).
++ * These are the pins vendor ATF/U-Boot already print on at 1500000 baud, so
++ * they must be muxed m0 here; the rk3588-base.dtsi default is m1 (GPIO4_D0/D1),
++ * which is NOT routed to the pads. Without this the console=ttyS2 cmdline is a
++ * no-op and the kernel goes silent the moment U-Boot hands off ("Starting
++ * kernel ..." is the last thing on the wire). Needed to observe the poweroff
++ * path, which runs after device_shutdown() and so is invisible to netconsole.
++ */
++&uart2 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&uart2m0_xfer>;
++	status = "okay";
++};
++
++/*
++ * Let the AXP221 -- not the RK806 -- perform the power-off (2026-07-18).
++ *
++ * rk3588s-radxa-cm5.dtsi marks the RK806 "system-power-controller", which makes
++ * rk8xx-core register rk808_power_off() as SYS_OFF_MODE_POWER_OFF_PREPARE.  That
++ * runs BEFORE SYS_OFF_MODE_POWER_OFF handlers and, on this board, cuts the SoC
++ * rails INSTANTLY (verified: writing SYS_CFG3 DEV_OFF by hand kills the CPU mid
++ * UART byte).  The CPU is therefore dead before axp20x_power_off() -- registered
++ * at SYS_OFF_MODE_POWER_OFF -- ever gets to run, so the AXP221 is never told to
++ * shut down and the board's system/LED rails stay powered.  That is exactly the
++ * "SoC off but red/green LEDs still lit" symptom.
++ *
++ * The working 6.1 vendor BSP has NO system-power-controller on this node at all
++ * (its rk808.c even installs a deliberate pm_power_off dummy), so there the AXP
++ * handler is the only one and the board powers down completely.  Drop the
++ * property to restore that ordering: RK806 stays out of the power-off path and
++ * the AXP221 cuts everything.
++ */
++&{/spi@feb20000/pmic@0} {
++	/delete-property/ system-power-controller;
++};
++
++/*
++ * ramoops / pstore console log in persistent RAM. Survives a warm/watchdog
++ * reset (not a battery pull) so we can read the kernel console of the previous
++ * boot from /sys/fs/pstore — e.g. to see where a shutdown hangs.
++ */
++&{/reserved-memory} {
++	ramoops@110000 {
++		compatible = "ramoops";
++		reg = <0x0 0x00110000 0x0 0x000f0000>;
++		console-size = <0x80000>;
++		pmsg-size = <0x50000>;
++		record-size = <0x20000>;
++		ftrace-size = <0x0>;
++	};
++};
+-- 
+2.55.0
+

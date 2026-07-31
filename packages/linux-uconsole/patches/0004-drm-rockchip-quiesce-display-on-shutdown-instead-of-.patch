@@ -1,0 +1,58 @@
+From 63261ac4d968982a0e017a9390ceb1d36d017a15 Mon Sep 17 00:00:00 2001
+From: clutchboi556 <116775587+clutchboi556@users.noreply.github.com>
+Date: Thu, 30 Jul 2026 23:34:42 -0500
+Subject: [PATCH 4/8] drm/rockchip: quiesce display on shutdown instead of
+ stubbing it out
+
+This shutdown hook had been reduced to an empty stub locally, on the theory
+that drm_atomic_helper_shutdown() hung inside device_shutdown(). Serial
+console capture shows the stub was itself the fault: leaving VOP2 scanning
+out while device_shutdown() tears down the IOMMU, clocks and power domains
+underneath it produces an endless
+
+  rockchip-drm display-subsystem: [drm] *ERROR* BUS_ERROR irq err
+
+storm, so kernel_power_off() never reaches machine_power_off() and the PMIC
+sys-off handler never runs.
+
+Restore the proper teardown, guarded on drvdata being present.
+---
+ drivers/gpu/drm/rockchip/rockchip_drm_drv.c | 20 +++++++++++++++++---
+ 1 file changed, 17 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/gpu/drm/rockchip/rockchip_drm_drv.c b/drivers/gpu/drm/rockchip/rockchip_drm_drv.c
+index 3099408e9..c169e0ac1 100644
+--- a/drivers/gpu/drm/rockchip/rockchip_drm_drv.c
++++ b/drivers/gpu/drm/rockchip/rockchip_drm_drv.c
+@@ -488,11 +488,25 @@ static void rockchip_drm_platform_remove(struct platform_device *pdev)
+ 
+ static void rockchip_drm_platform_shutdown(struct platform_device *pdev)
+ {
+-	if (component_master_is_bound(&pdev->dev, &rockchip_drm_ops)) {
+-		struct drm_device *drm = platform_get_drvdata(pdev);
++	struct drm_device *drm = platform_get_drvdata(pdev);
+ 
++	/*
++	 * ClockworkPi uConsole (Radxa CM5), 2026-07-18: this was previously an
++	 * empty stub, on the theory that drm_atomic_helper_shutdown() hung inside
++	 * device_shutdown().  Serial-console capture shows the stub is itself the
++	 * problem: leaving the VOP2 scanning out while device_shutdown() tears
++	 * down the IOMMU/clocks/power-domains underneath it produces an endless
++	 *   rockchip-drm display-subsystem: [drm] *ERROR* BUS_ERROR irq err
++	 * storm that wedges the sequence, so kernel_power_off() never reaches its
++	 * "reboot: Power down" and machine_power_off() (i.e. the PMIC sys-off
++	 * handler) is never invoked.  Manually unbinding the driver first -- which
++	 * runs drm_atomic_helper_shutdown() via rockchip_drm_unbind() -- completes
++	 * cleanly in milliseconds and lets poweroff run to completion, so the
++	 * "hangs indefinitely" premise does not hold on this kernel.  Quiesce the
++	 * display properly, as every other DRM platform driver does.
++	 */
++	if (drm)
+ 		drm_atomic_helper_shutdown(drm);
+-	}
+ }
+ 
+ static const struct of_device_id rockchip_drm_dt_ids[] = {
+-- 
+2.55.0
+

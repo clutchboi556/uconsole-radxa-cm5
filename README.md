@@ -1,0 +1,151 @@
+# uconsole-radxa-cm5
+
+Mainline Linux for the **ClockworkPi uConsole** with a **Radxa CM5** compute module,
+supporting both the **CM5** and the **CM5 Lite**, plus an on-device installer to move
+the system from SD onto eMMC or NVMe.
+
+This is a **source repository**. It holds patches, kernel config, and build scripts —
+not a kernel tree and not built images. Kernel source is fetched from kernel.org at
+build time and the patch series applied on top, so a build is reproducible from this
+repo alone.
+
+## Status
+
+| | |
+|---|---|
+| Kernel base | 7.1.3 (`CONFIG_LOCALVERSION="-ARCH-uc"` → `7.1.3-ARCH-uc`) |
+| Userland | ARMtix / Arch Linux ARM aarch64, dinit |
+| Working | display, WiFi, Bluetooth, battery + charge LED, ethernet, NVMe, GPU, reboot, poweroff |
+
+## Board variants
+
+Both are supported by the **same kernel, same DTB, same packages**.
+
+| | CM5 | CM5 Lite |
+|---|---|---|
+| SoC | RK3588S / S2 | RK3582 (downbin) |
+| CPU cores | 8 | 6 — vendor U-Boot strips `cpu@600/700` |
+| `gpu@fb000000` | present | **deleted by vendor U-Boot at boot** |
+| GPU | binds natively | restored by `uconsole-gpu-accel` |
+
+The variant split is handled by vendor U-Boot *before* the kernel starts, so no
+device-tree or kernel-source difference is needed. `uconsole-gpu-accel` detects which
+board it is on at runtime and acts accordingly.
+
+eMMC is an independent order option on **both** variants — do not assume it is present.
+
+## Why this exists
+
+None of the uConsole's hardware is in mainline. Upstream ships the Radxa CM5 module
+(`rk3588s-radxa-cm5.dtsi`) but not the uConsole carrier board, not the CWU50 DSI panel,
+and not the OCP8178 backlight. On top of that, mainline reboot and poweroff both hang on
+this board, for three unrelated reasons.
+
+## Layout
+
+```
+packages/linux-uconsole/
+  patches/            8-patch series, applied in order
+  config              kernel .config
+packages/uconsole-gpu-accel/
+  gpu_inject.c        runtime DT overlay — Lite only, no-ops on full CM5
+  gpu-accel-guard     boot integration with a try-once loop breaker
+installer/
+  uconsole-install    whiptail TUI: SD -> eMMC, or eMMC-boot + NVMe-root
+```
+
+## The patch series
+
+Three patches add hardware with no upstream support:
+
+| Patch | What |
+|---|---|
+| 0001 | CWU50 MIPI-DSI panel driver. Carries `prepare_prev_first`, which fixes the cold-boot DSI wedge |
+| 0002 | OCP8178 single-wire backlight controller |
+| 0003 | uConsole carrier device tree — panel, backlight, AXP221 PMIC, gmac1 ethernet, PCIe/NVMe |
+
+Four fix shutdown and poweroff, which hang on stock mainline:
+
+| Patch | What |
+|---|---|
+| 0004 | `drm/rockchip` — quiesce VOP2 on shutdown, else a `BUS_ERROR` IRQ storm wedges `device_shutdown()` |
+| 0005 | `arm-smmu-v3` — skip disable; the clock is already gated, so the MMIO poll never returns |
+| 0006 | `xhci-plat` — skip host teardown; wedges when the MT7961 USB WiFi is attached |
+| 0008 | `mfd/axp20x` — register the PMIC power-off handler *above* PSCI, so poweroff cuts board power rather than only halting the SoC |
+
+Patch 0008 depends on patch 0003, which deletes `system-power-controller` from the
+RK806. Without that deletion `rk808_power_off()` runs first at `POWER_OFF_PREPARE` and
+kills the SoC before the AXP221 handler can cut the rails.
+
+| Patch | What |
+|---|---|
+| 0007 | `axp20x_battery` — AXP221 charge path and CHGLED, so charging works and the charge light lights |
+
+Note that **no GPU driver is patched**. `panthor` is unmodified upstream; see
+`packages/uconsole-gpu-accel/`.
+
+## Building
+
+Cross-compiling on an x86_64 host is the tested path.
+
+```sh
+curl -O https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.1.3.tar.xz
+tar -xf linux-7.1.3.tar.xz && cd linux-7.1.3
+git apply ../packages/linux-uconsole/patches/*.patch
+cp ../packages/linux-uconsole/config .config
+export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
+make olddefconfig
+make -j$(nproc) Image dtbs modules
+```
+
+> **Do not build on the uConsole itself.** An all-core compile on battery browns out the
+> keyboard USB and wedges the AXP I2C bus, even at full charge. Only a warm reboot
+> recovers it.
+
+### Config constraints
+
+- `CONFIG_PHY_ROCKCHIP_NANENG_COMBO_PHY=y` — **must be built in, not a module.** As a
+  module the PHY is unreachable when the kernel mounts root and an NVMe-root install
+  will not boot. This is not hypothetical; it is what broke the first NVMe install.
+- `CONFIG_FW_LOADER_COMPRESS_ZSTD=y` — distributions ship both the Mali CSF firmware and
+  the MT7961 Bluetooth firmware as `.zst` only. Without this symbol both fail to load and
+  have to be decompressed by hand.
+
+### Rebuild `uconsole-gpu-accel` with every kernel
+
+`gpu_inject.ko` is out-of-tree and vermagic-pinned. Shipping a new kernel without
+rebuilding it means GPU acceleration silently vanishes on every Lite board.
+
+## Installer
+
+`installer/uconsole-install` is a whiptail TUI, run on the device, that relocates a
+running SD system to full eMMC or to eMMC-boot + NVMe-root. NVMe cannot hold `/boot` —
+U-Boot on this board cannot boot from NVMe.
+
+It never writes to the SD card. The BootROM tries SD before eMMC, so the SD stays a
+rescue disk and there is no path to bricking the device.
+
+Before wiping anything for an NVMe-root install it verifies the kernel being installed
+has the combo PHY built in, and offers full-eMMC instead if it does not.
+
+> **Known gap:** both install targets currently assume onboard eMMC exists. A CM5 or CM5
+> Lite ordered without eMMC has no supported path yet; SD-boot + NVMe-root is not
+> implemented.
+
+## Updating to a new stable kernel
+
+Within a 7.1.y series the patches are expected to apply unchanged — only ~100 lines
+across 10 hunks touch existing upstream files; the rest are new files. Fetch the new
+tarball, apply the series, reuse the config with `make olddefconfig`.
+
+Build to a **second** boot entry and select it manually. Never overwrite a known-good
+kernel.
+
+## Credit
+
+Panel, backlight, and PMIC work is ported from the ClockworkPi / Radxa BSP to mainline
+bindings.
+
+## License
+
+GPL-2.0, matching the Linux kernel.

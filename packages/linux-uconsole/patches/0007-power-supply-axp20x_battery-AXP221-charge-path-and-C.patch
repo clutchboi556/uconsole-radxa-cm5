@@ -1,0 +1,36 @@
+From 9e186b86a92cf6fee2dbc4a43ff28935929912b0 Mon Sep 17 00:00:00 2001
+From: clutchboi556 <116775587+clutchboi556@users.noreply.github.com>
+Date: Thu, 30 Jul 2026 23:34:44 -0500
+Subject: [PATCH 7/8] power: supply: axp20x_battery: AXP221 charge path and
+ CHGLED quirks
+
+Program the VBUS/IPSOUT current path and enable CHGLED at probe, ported
+from the vendor BSP, so charging works correctly and the uConsole's charge
+indicator LED lights while charging.
+---
+ drivers/power/supply/axp20x_battery.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/drivers/power/supply/axp20x_battery.c b/drivers/power/supply/axp20x_battery.c
+index 50ca8e110..8a9573066 100644
+--- a/drivers/power/supply/axp20x_battery.c
++++ b/drivers/power/supply/axp20x_battery.c
+@@ -1139,6 +1139,15 @@ static int axp20x_power_probe(struct platform_device *pdev)
+ 	 */
+ 	axp20x_get_constant_charge_current(axp20x_batt, &axp20x_batt->max_ccc);
+ 
++	/*
++	 * ClockworkPi uConsole (Radxa CM5 / AXP221) quirks, ported from the
++	 * vendor BSP: program the VBUS/IPSOUT current path and turn on the
++	 * CHGLED so the yellow charge light works while charging.
++	 */
++	regmap_update_bits(axp20x_batt->regmap, AXP20X_VBUS_IPSOUT_MGMT, 0x03, 0x03);
++	regmap_update_bits(axp20x_batt->regmap, AXP20X_OFF_CTRL, 0x08, 0x08);
++	regmap_update_bits(axp20x_batt->regmap, AXP20X_CHRG_CTRL2, 0x30, 0x20);
++
+ 	return 0;
+ }
+ 
+-- 
+2.55.0
+

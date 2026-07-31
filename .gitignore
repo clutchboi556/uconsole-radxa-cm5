@@ -1,0 +1,22 @@
+# build output — this repo holds source only
+*.o
+*.ko
+*.mod
+*.mod.c
+*.cmd
+.*.cmd
+*.order
+*.symvers
+Module.symvers
+modules.order
+
+# kernel trees / tarballs fetched at build time.
+# Anchored and digit-prefixed on purpose: an unanchored "linux-*/" also matches
+# packages/linux-uconsole/ and silently swallows the patch series.
+/linux-*.tar.xz
+/linux-[0-9]*/
+
+# images and packages belong in GitHub Releases, not in git
+*.img
+*.img.xz
+*.pkg.tar.zst

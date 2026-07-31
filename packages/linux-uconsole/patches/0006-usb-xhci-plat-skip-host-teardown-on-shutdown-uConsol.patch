@@ -1,0 +1,39 @@
+From df2c0bde097b82ab466dd13c33c3385da327d8c1 Mon Sep 17 00:00:00 2001
+From: clutchboi556 <116775587+clutchboi556@users.noreply.github.com>
+Date: Thu, 30 Jul 2026 23:34:44 -0500
+Subject: [PATCH 6/8] usb: xhci-plat: skip host teardown on shutdown (uConsole)
+
+Halting the dwc3/xHCI host at system shutdown wedges device_shutdown() when
+the MediaTek MT7961 USB WiFi module is attached, so reboot and poweroff
+never finish. The controller is fully reset by the SoC on the next boot.
+---
+ drivers/usb/host/xhci-plat.c | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/usb/host/xhci-plat.c b/drivers/usb/host/xhci-plat.c
+index 074d9c731..be3b89a46 100644
+--- a/drivers/usb/host/xhci-plat.c
++++ b/drivers/usb/host/xhci-plat.c
+@@ -628,10 +628,18 @@ static const struct acpi_device_id usb_xhci_acpi_match[] = {
+ MODULE_DEVICE_TABLE(acpi, usb_xhci_acpi_match);
+ #endif
+ 
++/*
++ * ClockworkPi uConsole (Radxa CM5): halting this dwc3/xHCI host at system
++ * shutdown wedges device_shutdown() when the MediaTek MT7961 USB WiFi is
++ * attached, so reboot/poweroff never finish. The SoC fully resets the
++ * controller on the next boot, so skipping the shutdown teardown is safe.
++ */
++static void xhci_plat_uconsole_noop_shutdown(struct platform_device *pdev) { }
++
+ static struct platform_driver usb_generic_xhci_driver = {
+ 	.probe	= xhci_generic_plat_probe,
+ 	.remove = xhci_plat_remove,
+-	.shutdown = usb_hcd_platform_shutdown,
++	.shutdown = xhci_plat_uconsole_noop_shutdown,
+ 	.driver	= {
+ 		.name = "xhci-hcd",
+ 		.pm = &xhci_plat_pm_ops,
+-- 
+2.55.0
+

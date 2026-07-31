@@ -1,0 +1,62 @@
+From 9a0bd67fb449df554f9cfa27d62bd14612aec769 Mon Sep 17 00:00:00 2001
+From: clutchboi556 <116775587+clutchboi556@users.noreply.github.com>
+Date: Thu, 30 Jul 2026 23:34:44 -0500
+Subject: [PATCH 8/8] mfd: axp20x: register power-off handler above PSCI
+ priority
+
+On the uConsole the AXP221 is the board-level power controller. PSCI
+SYSTEM_OFF registers at SYS_OFF_PRIO_FIRMWARE + 2 and only quiesces the SoC,
+leaving the PMIC rails powered -- so 'poweroff' halted the CPU without
+actually cutting board power.
+
+Switch to devm_register_sys_off_handler() at SYS_OFF_PRIO_FIRMWARE + 3 so
+the PMIC handler runs ahead of PSCI and genuinely powers the board down.
+---
+ drivers/mfd/axp20x.c | 23 ++++++++++++++++++++++-
+ 1 file changed, 22 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/mfd/axp20x.c b/drivers/mfd/axp20x.c
+index 679364189..ee2d26b4d 100644
+--- a/drivers/mfd/axp20x.c
++++ b/drivers/mfd/axp20x.c
+@@ -1258,6 +1258,16 @@ static int axp20x_power_off(struct sys_off_data *data)
+ 	/* Give capacitors etc. time to drain to avoid kernel panic msg. */
+ 	mdelay(500);
+ 
++	/*
++	 * ClockworkPi uConsole: on this board the AXP221 gates the system and LED
++	 * rails, so the write above is what actually powers the machine down --
++	 * execution normally does not get past the mdelay().  Returning
++	 * NOTIFY_DONE lets lower-priority handlers (PSCI) still try if it did not.
++	 * NOTE: this only runs if the RK806 is NOT marked "system-power-controller"
++	 * in DT; otherwise rk808_power_off() runs first (POWER_OFF_PREPARE) and
++	 * kills the SoC before we ever get here, leaving the board's rails powered.
++	 * See rk3588s-radxa-cm5-uconsole.dts, which deletes that property.
++	 */
+ 	return NOTIFY_DONE;
+ }
+ 
+@@ -1458,8 +1468,19 @@ int axp20x_device_probe(struct axp20x_dev *axp20x)
+ 		return ret;
+ 	}
+ 
++	/*
++	 * ClockworkPi uConsole (Radxa CM5): the AXP221 is the board-level power
++	 * controller. PSCI SYSTEM_OFF (registered at SYS_OFF_PRIO_FIRMWARE + 2)
++	 * only quiesces the SoC and leaves the PMIC rails powered, so "poweroff"
++	 * halts the CPU without cutting board power. Register the PMIC power-off
++	 * ABOVE PSCI's priority so it runs first and actually cuts power.
++	 * (AXP288 uses a different shutdown mechanism, so skip it.)
++	 */
+ 	if (axp20x->variant != AXP288_ID)
+-		devm_register_power_off_handler(axp20x->dev, axp20x_power_off, axp20x);
++		devm_register_sys_off_handler(axp20x->dev,
++					      SYS_OFF_MODE_POWER_OFF,
++					      SYS_OFF_PRIO_FIRMWARE + 3,
++					      axp20x_power_off, axp20x);
+ 
+ 	dev_info(axp20x->dev, "AXP20X driver loaded\n");
+ 
+-- 
+2.55.0
+

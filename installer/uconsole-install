@@ -1,0 +1,425 @@
+#!/usr/bin/env bash
+#
+# uconsole-install — install the running uConsole system onto internal storage.
+#
+# Clones the live (SD-booted) ARMtix/uConsole system to either:
+#   1. Full eMMC          — boot + root both on the eMMC (self-contained).
+#   2. eMMC boot + NVMe    — boot on eMMC, root on NVMe (fast + roomy).
+#
+# The SD card is NEVER written to and stays a bootable rescue disk: the RK3588S
+# BootROM tries the SD before the eMMC, so an inserted SD always wins. To boot a
+# fresh install, power off and remove the SD.
+#
+# Requires: whiptail sfdisk mkfs.ext4 tar blkid (all present on the stock image).
+#
+set -uo pipefail
+
+# ----------------------------------------------------------------------------
+# Constants — the bits that make an installed uConsole boot.
+# ----------------------------------------------------------------------------
+KERNEL_IMAGE="Image.uclamp"                              # /boot kernel to ship
+DTB="rk3588s-radxa-cm5-uconsole-nvme.dtb"                # superset DTB (NVMe+eth+panel+thermal)
+KVER_LABEL="7.1.3-ARCH-uc"                               # cosmetic, for the boot menu
+BOOTLOADER_START=64                                      # idbloader sector (RKNS magic)
+BOOT_PART_START=65536                                    # boot partition start (32 MiB, past U-Boot)
+BOOT_PART_MB=512                                         # boot partition size
+WORK="/run/uconsole-install"                             # mountpoints (on tmpfs, no recursion risk)
+MNT_ROOT="$WORK/root"
+LOG="/tmp/uconsole-install.log"
+FAILFLAG="$WORK/.failed"
+
+BACKTITLE="uConsole Installer — ${KVER_LABEL}"
+
+# ----------------------------------------------------------------------------
+# Low-level helpers
+# ----------------------------------------------------------------------------
+
+# partition-node name for a disk + index (mmcblk0->p1, nvme0n1->p1, sda->1)
+partname() {
+	case "$1" in
+	*[0-9]) echo "${1}p${2}" ;;
+	*)      echo "${1}${2}" ;;
+	esac
+}
+
+msg()  { whiptail --backtitle "$BACKTITLE" --title "$1" --msgbox "$2" "${3:-12}" "${4:-70}"; }
+yesno(){ whiptail --backtitle "$BACKTITLE" --title "$1" --defaultno --yesno "$2" "${3:-14}" "${4:-72}"; }
+
+# Called inside the install pipeline (stdout is the gauge). Abort cleanly.
+fail() { echo "FAILED: $1" >>"$LOG"; : >"$FAILFLAG"; exit 1; }
+# Run a command, sending all its output to the log; abort on error.
+run()  { echo "+ $*" >>"$LOG"; "$@" >>"$LOG" 2>&1 || fail "$*"; }
+# Update the whiptail gauge (percent + message).
+emit() { printf 'XXX\n%s\n%s\nXXX\n' "$1" "$2"; }
+
+# Unmount anything mounted from $1 or its partitions.
+unmount_disk() {
+	local d=$1 p
+	for p in $(lsblk -lnpo NAME "$d" 2>/dev/null | tail -n +2); do
+		mountpoint -q -- "$(findmnt -nro TARGET -S "$p" 2>/dev/null)" 2>/dev/null && umount -f "$p" 2>>"$LOG" || true
+		umount "$p" 2>>"$LOG" || true
+	done
+}
+
+# Wait for a partition block node to appear after (re)partitioning.
+wait_part() {
+	local p=$1 i
+	{ command -v partprobe >/dev/null && partprobe "$2" >>"$LOG" 2>&1; } \
+		|| partx -u "$2" >>"$LOG" 2>&1 || blockdev --rereadpt "$2" >>"$LOG" 2>&1 || true
+	udevadm settle >>"$LOG" 2>&1 || true
+	for i in $(seq 1 20); do [ -b "$p" ] && return 0; sleep 0.5; done
+	fail "partition $p never appeared"
+}
+
+# ----------------------------------------------------------------------------
+# Root clone with live df-based progress (30% -> 78% of the bar)
+# ----------------------------------------------------------------------------
+clone_root() {
+	local src_used tgt_used pct rc
+	src_used=$(df -B1 --output=used / | tail -1 | tr -d ' ')
+	[ "${src_used:-0}" -gt 0 ] || src_used=1
+
+	# tar emits a benign "file changed as we read it" (exit 1) on live pseudo-fs and
+	# churning files (logs, etc.) — that must NOT abort the clone. Turn OFF pipefail
+	# for this pipe and treat only tar's FATAL exit (>=2) as an error. Exclude the
+	# pseudo-dirs outright (recreated as empty mountpoints afterwards).
+	set +o pipefail
+	( tar --numeric-owner --xattrs --acls --one-file-system \
+	      --warning=no-file-changed --ignore-failed-read \
+	      --exclude=./proc --exclude=./sys --exclude=./dev --exclude=./run \
+	      --exclude=./tmp --exclude=./mnt --exclude=./media --exclude=./lost+found \
+	      -C / -cf - . \
+	  | tar --numeric-owner --xattrs --acls -xf - -C "$MNT_ROOT" ) >>"$LOG" 2>&1 &
+	local pid=$!
+
+	while kill -0 "$pid" 2>/dev/null; do
+		tgt_used=$(df -B1 --output=used "$MNT_ROOT" 2>/dev/null | tail -1 | tr -d ' ')
+		pct=$(( 30 + (${tgt_used:-0} * 48 / src_used) ))
+		[ "$pct" -gt 78 ] && pct=78
+		emit "$pct" "Cloning root filesystem...  $(( ${tgt_used:-0} /1024/1024 )) / $(( src_used /1024/1024 )) MB"
+		sleep 2
+	done
+	wait "$pid"; rc=$?
+	set -o pipefail
+	[ "$rc" -le 1 ] || fail "root clone (tar) failed rc=$rc - see $LOG"
+}
+
+# ----------------------------------------------------------------------------
+# Write bootloader configs onto the freshly-populated target
+# ----------------------------------------------------------------------------
+write_extlinux() {
+	local dst=$1 rpu=$2 title=$3
+	mkdir -p "$(dirname "$dst")" || fail "mkdir extlinux"
+	cat >"$dst" <<EOF || fail "write extlinux.conf"
+# Generated by uconsole-install
+DEFAULT uconsole
+TIMEOUT 30
+MENU TITLE ClockworkPi uConsole ($title)
+
+LABEL uconsole
+    MENU LABEL uConsole Linux ${KVER_LABEL}
+    LINUX /${KERNEL_IMAGE}
+    FDT /${DTB}
+    APPEND console=tty1 root=PARTUUID=${rpu} rootwait rw fbcon=rotate:1
+EOF
+}
+
+write_fstab() {
+	local dst=$1 rootlabel=$2
+	cat >"$dst" <<EOF || fail "write fstab"
+# Generated by uconsole-install
+LABEL=${rootlabel}  /      ext4  defaults,noatime  0 1
+LABEL=emmcboot      /boot  ext4  defaults,noatime  0 2
+EOF
+}
+
+# zram compressed swap (dinit scripted service, ~half of RAM)
+install_zram() {
+	local r=$1
+	cat >"$r/usr/local/bin/uconsole-zram" <<'EOF' || fail "write zram script"
+#!/bin/sh
+DEV=/dev/zram0
+case "$1" in
+start)
+	modprobe zram 2>/dev/null || true
+	[ -b "$DEV" ] || exit 0
+	echo zstd > /sys/block/zram0/comp_algorithm 2>/dev/null || true
+	MEM_KB=$(awk '/MemTotal/{print $2}' /proc/meminfo)
+	echo $(( MEM_KB / 2 * 1024 )) > /sys/block/zram0/disksize
+	mkswap "$DEV" >/dev/null 2>&1
+	swapon -p 100 "$DEV"
+	;;
+stop) swapoff "$DEV" 2>/dev/null || true ;;
+esac
+EOF
+	chmod +x "$r/usr/local/bin/uconsole-zram" || fail "chmod zram"
+	cat >"$r/etc/dinit.d/zram-swap" <<'EOF' || fail "write zram service"
+type = scripted
+command = /usr/local/bin/uconsole-zram start
+stop-command = /usr/local/bin/uconsole-zram stop
+EOF
+	ln -sf ../zram-swap "$r/etc/dinit.d/boot.d/zram-swap" || fail "enable zram"
+}
+
+# One-shot first-boot: regenerate SSH host keys + machine-id, then self-disable.
+install_firstboot() {
+	local r=$1
+	cat >"$r/usr/local/bin/uconsole-firstboot" <<'EOF' || fail "write firstboot script"
+#!/bin/sh
+rm -f /etc/ssh/ssh_host_*
+ssh-keygen -A 2>/dev/null || true
+rm -f /etc/machine-id /var/lib/dbus/machine-id
+( dbus-uuidgen --ensure=/etc/machine-id 2>/dev/null ) || \
+	tr -d '-' < /proc/sys/kernel/random/uuid > /etc/machine-id
+[ -e /var/lib/dbus ] && ln -sf /etc/machine-id /var/lib/dbus/machine-id
+rm -f /etc/dinit.d/boot.d/firstboot          # run once
+EOF
+	chmod +x "$r/usr/local/bin/uconsole-firstboot" || fail "chmod firstboot"
+	cat >"$r/etc/dinit.d/firstboot" <<'EOF' || fail "write firstboot service"
+type = scripted
+command = /usr/local/bin/uconsole-firstboot
+EOF
+	ln -sf ../firstboot "$r/etc/dinit.d/boot.d/firstboot" || fail "enable firstboot"
+}
+
+# ----------------------------------------------------------------------------
+# The install itself — stdout is piped to whiptail --gauge, so ONLY emit()
+# writes here; everything else logs to $LOG. On any error: fail() -> exit.
+# ----------------------------------------------------------------------------
+do_install() {
+	local psuf boot_part root_part rootlabel rpu title
+	: >"$LOG"; rm -f "$FAILFLAG"
+
+	emit 3 "Preparing..."
+	# Clean up a stale mount from a previous aborted run, if any.
+	umount "$MNT_ROOT/boot" 2>/dev/null || true
+	umount "$MNT_ROOT"      2>/dev/null || true
+	mkdir -p "$MNT_ROOT" || fail "mkdir workdir"
+
+	if [ "$TYPE" = emmc ]; then
+		title="eMMC"
+		unmount_disk "$EMMC"
+		emit 8 "Copying bootloader to eMMC…"
+		# idbloader/u-boot/trust live in sectors 64..(BOOT_PART_START-1); copy them
+		# WITHOUT touching sector 0 (the partition table we write next).
+		run dd if="$SRC_DISK" of="$EMMC" bs=512 skip=64 seek=64 \
+		       count=$(( BOOT_PART_START - 64 )) conv=notrunc,fsync
+		emit 14 "Partitioning eMMC…"
+		sfdisk --wipe always --wipe-partitions always "$EMMC" >>"$LOG" 2>&1 <<EOF || fail "sfdisk eMMC"
+label: dos
+unit: sectors
+$(partname "$EMMC" 1) : start=$BOOT_PART_START, size=$(( BOOT_PART_MB * 2048 )), type=83, bootable
+$(partname "$EMMC" 2) : start=$(( BOOT_PART_START + BOOT_PART_MB * 2048 )), type=83
+EOF
+		boot_part=$(partname "$EMMC" 1); root_part=$(partname "$EMMC" 2)
+		wait_part "$boot_part" "$EMMC"; wait_part "$root_part" "$EMMC"
+		emit 20 "Formatting eMMC partitions…"
+		run mkfs.ext4 -F -q -L emmcboot "$boot_part"
+		run mkfs.ext4 -F -q -L emmcroot "$root_part"
+		rootlabel=emmcroot
+
+	else   # emmc-boot + nvme-root
+		title="eMMC boot + NVMe root"
+		unmount_disk "$EMMC"; unmount_disk "$NVME"
+		emit 8 "Copying bootloader to eMMC…"
+		run dd if="$SRC_DISK" of="$EMMC" bs=512 skip=64 seek=64 \
+		       count=$(( BOOT_PART_START - 64 )) conv=notrunc,fsync
+		emit 12 "Partitioning eMMC (boot)…"
+		sfdisk --wipe always --wipe-partitions always "$EMMC" >>"$LOG" 2>&1 <<EOF || fail "sfdisk eMMC"
+label: dos
+unit: sectors
+$(partname "$EMMC" 1) : start=$BOOT_PART_START, size=$(( BOOT_PART_MB * 2048 )), type=83, bootable
+EOF
+		boot_part=$(partname "$EMMC" 1)
+		wait_part "$boot_part" "$EMMC"
+		emit 16 "Partitioning NVMe (root)…"
+		wipefs -a "$NVME" >>"$LOG" 2>&1 || true
+		sfdisk --wipe always --wipe-partitions always "$NVME" >>"$LOG" 2>&1 <<EOF || fail "sfdisk NVMe"
+label: gpt
+$(partname "$NVME" 1) : type=linux, name="nvmeroot"
+EOF
+		root_part=$(partname "$NVME" 1)
+		wait_part "$root_part" "$NVME"
+		emit 20 "Formatting partitions…"
+		run mkfs.ext4 -F -q -L emmcboot "$boot_part"
+		run mkfs.ext4 -F -q -L nvmeroot "$root_part"
+		rootlabel=nvmeroot
+	fi
+
+	emit 26 "Mounting target root…"
+	run mount "$root_part" "$MNT_ROOT"
+
+	clone_root                                # 30 -> 78 %, live
+
+	emit 80 "Recreating mountpoints…"
+	run mkdir -p "$MNT_ROOT"/proc "$MNT_ROOT"/sys "$MNT_ROOT"/dev \
+	            "$MNT_ROOT"/run "$MNT_ROOT"/tmp "$MNT_ROOT"/mnt \
+	            "$MNT_ROOT"/media "$MNT_ROOT"/boot
+	run chmod 1777 "$MNT_ROOT/tmp"
+
+	emit 84 "Installing /boot (kernel, DTB, bootloader menu)…"
+	run mount "$boot_part" "$MNT_ROOT/boot"
+	run cp "/boot/$KERNEL_IMAGE" "$MNT_ROOT/boot/"
+	run cp "/boot/$DTB"          "$MNT_ROOT/boot/"
+	udevadm settle >>"$LOG" 2>&1 || true
+	rpu=$(blkid -s PARTUUID -o value "$root_part"); [ -n "$rpu" ] || fail "no PARTUUID for $root_part"
+	write_extlinux "$MNT_ROOT/boot/extlinux/extlinux.conf" "$rpu" "$title"
+
+	emit 88 "Writing fstab…"
+	write_fstab "$MNT_ROOT/etc/fstab" "$rootlabel"
+
+	if [ "$ZRAM" = yes ]; then emit 91 "Setting up zram swap…"; install_zram "$MNT_ROOT"; fi
+	if [ "$REGEN" = yes ]; then emit 93 "Arming first-boot identity regen…"; install_firstboot "$MNT_ROOT"; fi
+
+	emit 96 "Flushing to disk (sync)…"
+	run sync
+	run umount "$MNT_ROOT/boot"
+	run umount "$MNT_ROOT"
+	emit 100 "Done."
+}
+
+# ============================================================================
+# UI / flow
+# ============================================================================
+
+# --- elevate ---
+if [ "$(id -u)" -ne 0 ]; then
+	exec sudo -p "[sudo] password for %u to run the uConsole installer: " -- "$0" "$@"
+fi
+
+command -v whiptail >/dev/null || { echo "whiptail is required."; exit 1; }
+for t in sfdisk mkfs.ext4 tar blkid dd; do
+	command -v "$t" >/dev/null || { echo "missing required tool: $t"; exit 1; }
+done
+
+# --- detect source (the running system) ---
+SRC_ROOT=$(findmnt -no SOURCE /)
+SRC_DISK="/dev/$(lsblk -no pkname "$SRC_ROOT" 2>/dev/null)"
+[ -b "$SRC_DISK" ] || { echo "cannot determine source disk from $SRC_ROOT"; exit 1; }
+
+# --- detect targets (exclude the source) ---
+EMMC=""; NVME=""
+[ -b /dev/mmcblk0 ] && [ "/dev/mmcblk0" != "$SRC_DISK" ] && EMMC=/dev/mmcblk0
+[ -b /dev/nvme0n1 ] && [ "/dev/nvme0n1" != "$SRC_DISK" ] && NVME=/dev/nvme0n1
+
+# --- welcome ---
+whiptail --backtitle "$BACKTITLE" --title "uConsole Installer" --msgbox \
+"Install this running uConsole system onto internal storage.
+
+Booted from : $SRC_DISK  (this SD is never written to)
+eMMC        : ${EMMC:-not found}
+NVMe        : ${NVME:-not found}
+
+The SD card stays a bootable rescue disk. To boot a new install,
+power off and remove the SD card." 16 74
+
+[ -n "$EMMC" ] || { msg "No target" "No eMMC found (or the system is not booted from SD). Nothing to install to."; exit 1; }
+
+# --- choose install type ---
+menu_args=( "emmc" "Full eMMC  — boot + root on eMMC ($( lsblk -dno SIZE "$EMMC" | tr -d ' '))" )
+[ -n "$NVME" ] && menu_args+=( "nvme" "eMMC boot + NVMe root — fast/roomy ($( lsblk -dno SIZE "$NVME" | tr -d ' '))" )
+
+TYPE=$(whiptail --backtitle "$BACKTITLE" --title "Install type" --notags \
+	--menu "\nChoose where to install:" 15 74 4 "${menu_args[@]}" 3>&1 1>&2 2>&3) || exit 0
+
+# NVMe-root preflight: with no initramfs the kernel must reach the NVMe on its
+# own, which needs the PCIe 'combphy' PHY built IN (not a module — modules live
+# on the root disk we can't mount yet). If the Image lacks it, an NVMe root will
+# hang at boot. Detect it here instead of after a wipe + reboot.
+if [ "$TYPE" = nvme ]; then
+	if ! grep -aq 'rockchip-naneng-combphy' "/boot/$KERNEL_IMAGE" 2>/dev/null; then
+		if whiptail --backtitle "$BACKTITLE" --title "NVMe root will not boot with this kernel" \
+			--yes-button "Use Full eMMC" --no-button "Force NVMe anyway" --yesno \
+"The kernel to be installed ($KERNEL_IMAGE) does NOT have the PCIe
+'combphy' PHY built in.
+
+Without it (and with no initramfs) the kernel cannot bring the NVMe link
+up early enough to mount it as root, so the system will HANG at boot.
+
+Fix: rebuild the kernel with CONFIG_PHY_ROCKCHIP_NANENG_COMBO_PHY=y.
+
+Recommended: switch to a Full eMMC install (the eMMC controller is always
+built in). Or force NVMe anyway if you know this kernel can reach it." 20 74; then
+			TYPE=emmc
+		fi
+	fi
+fi
+
+# --- options ---
+ZRAM=yes; REGEN=yes
+choices=$(whiptail --backtitle "$BACKTITLE" --title "Options" --separate-output \
+	--checklist "\nToggle with SPACE, confirm with ENTER:" 13 74 3 \
+	"zram"  "Compressed RAM swap (~half of RAM, no flash wear)" ON \
+	"regen" "Regenerate SSH host keys + machine-id on first boot" ON \
+	3>&1 1>&2 2>&3) || exit 0
+echo "$choices" | grep -qx zram  || ZRAM=no
+echo "$choices" | grep -qx regen || REGEN=no
+
+# --- final confirmation with the wipe plan ---
+if [ "$TYPE" = emmc ]; then
+	plan="Target      : Full eMMC ($EMMC)
+  • $(partname "$EMMC" 1)  512M ext4  → /boot   (label emmcboot)
+  • $(partname "$EMMC" 2)  rest  ext4  → /       (label emmcroot)
+Bootloader  : refreshed from $SRC_DISK (U-Boot region only)
+
+>>> ALL DATA ON $EMMC WILL BE ERASED <<<"
+else
+	plan="Target      : eMMC boot + NVMe root
+  • $(partname "$EMMC" 1)  512M ext4  → /boot   (label emmcboot, on $EMMC)
+  • $(partname "$NVME" 1)  full ext4  → /       (label nvmeroot, on $NVME)
+Bootloader  : refreshed from $SRC_DISK (U-Boot region only)
+
+>>> ALL DATA ON $EMMC AND $NVME WILL BE ERASED <<<"
+fi
+
+whiptail --backtitle "$BACKTITLE" --title "!!  WARNING - DRIVE WILL BE WIPED  !!" \
+	--defaultno --yes-button "ERASE & INSTALL" --no-button "Cancel" --yesno \
+"You are about to install the running system:
+
+$plan
+
+zram swap: $ZRAM      first-boot regen: $REGEN
+
+====================  READ THIS  ====================
+ This PERMANENTLY ERASES the target drive(s) above.
+ ALL data on them is DESTROYED and CANNOT be recovered.
+ Back up anything you need FIRST.
+
+ Provided AS-IS, NO WARRANTY - you proceed at your own
+ risk. The SD card ($SRC_DISK) is NOT touched and stays
+ a bootable rescue disk.
+=====================================================
+
+Choose ERASE & INSTALL only if you are certain." 26 76 \
+	|| { msg "Cancelled" "No changes were made. Your drives are untouched."; exit 0; }
+
+# --- run with gauge ---
+do_install | whiptail --backtitle "$BACKTITLE" --title "Installing…" --gauge \
+	"Starting…" 8 74 0
+
+if [ -f "$FAILFLAG" ]; then
+	msg "Install FAILED" "Something went wrong. No SD changes were made.
+
+Last log lines:
+$(tail -n 6 "$LOG" 2>/dev/null)
+
+Full log: $LOG" 18 76
+	exit 1
+fi
+
+# --- success ---
+if yesno "Install complete" "Success — the system was installed to internal storage.
+
+NEXT STEPS:
+  1. Power off.
+  2. Remove the SD card.
+  3. Power on — it boots the new install.
+
+(Keep the SD as a rescue disk: reinsert it to boot back here.)
+
+Power off now?" 18 74; then
+	sync
+	msg "Powering off" "Powering off. Remove the SD card, then power on." 8 60
+	shutdown -h now || poweroff || halt -p
+fi
+exit 0

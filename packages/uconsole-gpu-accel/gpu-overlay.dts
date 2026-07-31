@@ -1,0 +1,34 @@
+/dts-v1/;
+/plugin/;
+
+/* Re-inject the Mali G610 GPU node that vendor U-Boot's RK3582 OTP fixup
+ * deletes at boot. Every provider it references SURVIVES the strip with an
+ * identical phandle in the live tree, so this is a verbatim copy of the
+ * mainline deployed gpu@fb000000 node using literal phandle values:
+ *   0x0a = scmi clock   0x21 = cru   0x22 = power-controller
+ *   0x23 = opp-table-gpu 0x24 = vdd_gpu_s0
+ */
+
+/ {
+	fragment@0 {
+		target-path = "/";
+		__overlay__ {
+			gpu@fb000000 {
+				compatible = "rockchip,rk3588-mali", "arm,mali-valhall-csf";
+				reg = <0x00 0xfb000000 0x00 0x200000>;
+				#cooling-cells = <0x02>;
+				assigned-clocks = <0x0a 0x05>;
+				assigned-clock-rates = <0xbebc200>;
+				clocks = <0x21 0x106 0x21 0x107 0x21 0x108>;
+				clock-names = "core", "coregroup", "stacks";
+				dynamic-power-coefficient = <0xba6>;
+				interrupts = <0x00 0x5c 0x04 0x00 0x00 0x5d 0x04 0x00 0x00 0x5e 0x04 0x00>;
+				interrupt-names = "job", "mmu", "gpu";
+				power-domains = <0x22 0x0c>;
+				operating-points-v2 = <0x23>;
+				mali-supply = <0x24>;
+				status = "okay";
+			};
+		};
+	};
+};

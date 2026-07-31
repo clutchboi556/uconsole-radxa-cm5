@@ -1,0 +1,71 @@
+#!/bin/sh
+# gpu-accel-guard - conditionally enable the Mali-G610 on Radxa CM5 Lite (RK3582).
+#
+# On a CM5 Lite, vendor U-Boot's RK3582 OTP fixup deletes gpu@fb000000 from the
+# DTB. This re-injects it (via the gpu_inject overlay module) and loads panthor.
+# On a full CM5 (RK3588S) the node is native -> no injection, just load panthor.
+#
+# LOOP-SAFE: before the risky GPU probe we drop an 'attempt' marker (synced to
+# disk). We only reach the cleanup that clears it if we did NOT hang. So if a
+# boot hard-hangs during probe and the watchdog resets the board, the marker
+# SURVIVES to the next boot -> we permanently fall back to software render
+# instead of looping. Re-enable by: rm /var/lib/gpu-accel/{disabled,attempt}
+#
+# Opt out entirely with 'gpu_inject=off' on the kernel command line.
+set -u
+
+STATE=/var/lib/gpu-accel
+ATTEMPT="$STATE/attempt"
+DISABLED="$STATE/disabled"
+GPUDEV=/sys/devices/platform/fb000000.gpu
+log() { echo "gpu-accel-guard: $*"; }
+
+mkdir -p "$STATE"
+
+# 1. explicit opt-out
+if grep -qw 'gpu_inject=off' /proc/cmdline 2>/dev/null; then
+	log "disabled via kernel cmdline (gpu_inject=off)"; exit 0
+fi
+
+# 2. permanent disable marker
+if [ -e "$DISABLED" ]; then
+	log "GPU accel disabled ($DISABLED present) -> software render"; exit 0
+fi
+
+# 3. loop-breaker: an attempt marker left over from a previous boot means that
+#    boot began GPU bring-up and never reached cleanup (probably hung + reset).
+if [ -e "$ATTEMPT" ]; then
+	log "previous GPU bring-up did not complete -> disabling to avoid a boot loop"
+	: > "$DISABLED"; sync
+	rm -f "$ATTEMPT"; sync
+	exit 0
+fi
+
+# 4. full CM5: native node already present -> just load panthor, no injection.
+if [ -e /proc/device-tree/gpu@fb000000 ]; then
+	log "native GPU node present (full CM5) -> loading panthor, no injection"
+	modprobe panthor 2>/dev/null || true
+	exit 0
+fi
+
+# 5. CM5 Lite: node was stripped. Mark the attempt (persist BEFORE the probe),
+#    then inject the node and load panthor.
+log "CM5 Lite: gpu node stripped by U-Boot -> injecting node + loading panthor"
+: > "$ATTEMPT"; sync
+modprobe gpu_inject 2>/dev/null || true
+modprobe panthor 2>/dev/null || true
+
+# 6. Bounded wait for panthor to bind. Reaching this loop at all means we did not
+#    hang, so clear the attempt marker regardless of bind outcome.
+i=0
+while [ "$i" -lt 15 ]; do
+	[ -e "$GPUDEV/driver" ] && break
+	i=$((i + 1)); sleep 1
+done
+if [ -e "$GPUDEV/driver" ]; then
+	log "GPU bound (panthor) -> hardware acceleration active"
+else
+	log "GPU did not bind (graceful probe failure) -> software render"
+fi
+rm -f "$ATTEMPT"; sync
+exit 0
