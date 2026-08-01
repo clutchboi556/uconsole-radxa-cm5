@@ -13,7 +13,7 @@ repo alone.
 
 | | |
 |---|---|
-| Kernel base | 7.1.3 (`CONFIG_LOCALVERSION="-ARCH-uc"` → `7.1.3-ARCH-uc`) |
+| Kernel base | 7.1.5 (`CONFIG_LOCALVERSION="-ARCH-uc"` → `7.1.5-ARCH-uc`) |
 | Userland | ARMtix / Arch Linux ARM aarch64, dinit |
 | Working | display, WiFi, Bluetooth, battery + charge LED, ethernet, NVMe, GPU, reboot, poweroff |
 
@@ -99,8 +99,8 @@ Note that **no GPU driver is patched**. `panthor` is unmodified upstream; see
 Cross-compiling on an x86_64 host is the tested path.
 
 ```sh
-curl -O https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.1.3.tar.xz
-tar -xf linux-7.1.3.tar.xz && cd linux-7.1.3
+curl -O https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.1.5.tar.xz
+tar -xf linux-7.1.5.tar.xz && cd linux-7.1.5
 git apply ../packages/linux-uconsole/patches/*.patch
 cp ../packages/linux-uconsole/config .config
 export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
@@ -148,8 +148,20 @@ Within a 7.1.y series the patches are expected to apply unchanged — only ~145 
 across 13 hunks touch existing upstream files; the rest are new files. Fetch the new
 tarball, apply the series, reuse the config with `make olddefconfig`.
 
-Build to a **second** boot entry and select it manually. Never overwrite a known-good
-kernel.
+This held for 7.1.3 → 7.1.5: the whole series applied with line offsets and no fuzz,
+and `make olddefconfig` changed **zero** symbols — the config in this repo is the one
+7.1.5 generated, and it differs from the 7.1.3 one only in the version comment on
+line 3. The only DTB change was upstream reordering `reg`/`reg-names` on the two
+`rk3588-vdec` nodes.
+
+Build to a **second** boot entry and keep the known-good kernel's `Image`, DTB and
+`/lib/modules` tree untouched. **Switch by editing `DEFAULT` in `extlinux.conf`, not
+by picking at a boot menu — there is no menu.** See the comment at the top of
+`packages/uconsole-config/boot/extlinux.conf.in` for why. To roll back, put `DEFAULT`
+back and reboot.
+
+Remember to rebuild `uconsole-gpu-accel` against the new kernel, or GPU acceleration
+silently disappears on CM5 Lite boards.
 
 ## Credit
 

@@ -57,7 +57,7 @@ that symbol requires decompressing the blob by hand.
 
 ```sh
 make                                    # against the running kernel
-make KDIR=/path/to/linux-7.1.3 \
+make KDIR=/path/to/linux-7.1.5 \
      ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-   # cross-build
 ```
 
