@@ -45,7 +45,7 @@ this board, for three unrelated reasons.
 
 ```
 packages/linux-uconsole/
-  patches/            8-patch series, applied in order
+  patches/            9-patch series, applied in order
   config              kernel .config
 packages/uconsole-gpu-accel/
   gpu_inject.c        runtime DT overlay — Lite only, no-ops on full CM5
@@ -80,6 +80,16 @@ kills the SoC before the AXP221 handler can cut the rails.
 | Patch | What |
 |---|---|
 | 0007 | `axp20x_battery` — AXP221 charge path and CHGLED, so charging works and the charge light lights |
+| 0009 | `btusb` — bind the correct ACL bulk-OUT endpoint on the MT7961, without which Bluetooth transmits no data at all |
+
+Patch 0009 is not uConsole-specific. The MT7961/MT7921AU USB combo part exposes two
+bulk-OUT endpoints and puts the wrong one first in descriptor order, so
+`usb_find_common_endpoints()` — first-match-wins — hands btusb endpoint `0x01`, which is
+MediaTek's bulk *command* endpoint and is never serviced for ACL. Links pair, authenticate
+and encrypt correctly while every ACL URB hangs in flight forever; `dmesg` stays clean
+because nothing ever errors. Mainline as of 2026-07 still binds `0x01` on every
+5-endpoint MT7921AU part. Confirmed fixed on hardware: SDP browse, A2DP and audio
+playback all work with the patch and none of them work without it.
 
 Note that **no GPU driver is patched**. `panthor` is unmodified upstream; see
 `packages/uconsole-gpu-accel/`.
@@ -134,8 +144,8 @@ has the combo PHY built in, and offers full-eMMC instead if it does not.
 
 ## Updating to a new stable kernel
 
-Within a 7.1.y series the patches are expected to apply unchanged — only ~100 lines
-across 10 hunks touch existing upstream files; the rest are new files. Fetch the new
+Within a 7.1.y series the patches are expected to apply unchanged — only ~145 lines
+across 13 hunks touch existing upstream files; the rest are new files. Fetch the new
 tarball, apply the series, reuse the config with `make olddefconfig`.
 
 Build to a **second** boot entry and select it manually. Never overwrite a known-good

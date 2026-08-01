@@ -1,0 +1,130 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: clutchboi556 <116775587+clutchboi556@users.noreply.github.com>
+Date: Fri, 31 Jul 2026 19:17:00 -0500
+Subject: [PATCH 9/9] Bluetooth: btusb: select the correct ACL bulk-OUT
+ endpoint on MediaTek MT7961
+
+The MT7961/MT7921AU USB combo part (0e8d:7961) exposes FIVE endpoints on its
+primary HCI interface, including TWO bulk-OUT endpoints.  Read verbatim from
+the device's raw configuration descriptor, interface 0 alt 0 is:
+
+    [1] ep 0x81  Interrupt IN   16 B
+    [2] ep 0x01  Bulk OUT      512 B
+    [3] ep 0x82  Bulk IN       512 B
+    [4] ep 0x02  Bulk OUT      512 B
+    [5] ep 0x8f  Interrupt IN    2 B
+
+btusb_probe() resolves its endpoints with usb_find_common_endpoints(), which
+is first-match-wins; match_endpoint() additionally returns as soon as every
+requested slot is filled, so the walk terminates at descriptor index 2 and
+endpoints 0x02 and 0x8f are never examined at all.  bulk_tx_ep therefore
+becomes 0x01, and it is never reassigned anywhere else in the driver.
+
+Nothing arms 0x01.  Per MediaTek's own vendor driver it is the bulk HCI
+*command* endpoint on mt7961/mt7922, whereas btusb sends commands over the
+control pipe.  ACL URBs submitted to it are NAKed indefinitely, and since
+btusb sets no URB timeout they hang in flight forever with no error path.
+
+The observed result on a ClockworkPi uConsole (Radxa CM5, kernel 7.1.3) is a
+BR/EDR link that comes up completely at HCI/LMP level -- Connect Complete,
+Read Remote Extended Features, authentication, "Encryption Change: Enabled
+with E0" -- while transmitting no ACL data at all.  No SDP, no L2CAP
+response, no A2DP; every profile connection times out.  usbmon over one
+l2ping run, against a second Linux host with both ends traced:
+
+    Bo:1:005:1  (ACL out, ep 0x01)   submits 6     completions 0
+    Bi:1:005:2  (ACL in,  ep 0x82)   submits 1     completions 1
+    Ii:1:005:1  (HCI events ep 0x81) submits 229   completions 229
+    Co:1:005:0  (HCI cmds, control)  submits 109   completions 109
+    Ci:1:005:0  (control IN)         submits 3979  completions 3980
+
+Every endpoint on the device completes 1:1 except ACL bulk-OUT, which has
+never completed once; there are no submit-error records at all, and endpoint
+0x02 sees zero traffic because no code path ever writes to it.  btmon agrees
+from above: six ACL packets submitted, zero Number of Completed Packets
+events, and the peer receives nothing.  Receive is unaffected because the
+interface exposes a single bulk-IN, which first-match cannot get wrong.
+
+Re-select bulk_tx_ep to the first bulk-OUT that is not 0x01/0x0b, gated on
+BTUSB_MEDIATEK.  The device already matches the existing table entry
+USB_VENDOR_AND_INTERFACE_INFO(0x0e8d, 0xe0, 0x01, 0x01), so no new ID is
+needed.  Parts that expose a single bulk-OUT are unaffected: theirs is
+already 0x02 and the helper is a no-op.
+
+usb_find_common_endpoints_reverse() is deliberately NOT used here.  Against
+this descriptor it would yield the wanted bulk_tx_ep 0x02 but would also move
+intr_ep to 0x8f -- the 2-byte endpoint MediaTek reserves -- trading a dead
+ACL path for a dead HCI event path.
+
+Not-yet-upstream: mainline as of 2026-07 still binds 0x01 on every 5-endpoint
+MT7921AU USB part.
+---
+ drivers/bluetooth/btusb.c | 46 ++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 46 insertions(+)
+
+diff --git a/drivers/bluetooth/btusb.c b/drivers/bluetooth/btusb.c
+index 830fefb..e009636 100644
+--- a/drivers/bluetooth/btusb.c
++++ b/drivers/bluetooth/btusb.c
+@@ -4039,6 +4039,49 @@ static struct hci_drv btusb_hci_drv = {
+ 	.specific_handlers	= btusb_hci_drv_specific_handlers,
+ };
+ 
++/* MediaTek MT7961/MT7921AU USB combo parts expose TWO bulk-OUT endpoints on
++ * the primary HCI interface, at addresses 0x01 and 0x02, in that descriptor
++ * order.  usb_find_common_endpoints() is first-match-wins -- match_endpoint()
++ * returns as soon as every requested slot is filled -- so it hands back 0x01
++ * as bulk_tx_ep and never even examines 0x02.
++ *
++ * Per MediaTek's own vendor driver, 0x01 (and 0x0b) is the bulk HCI *command*
++ * endpoint on mt7961/mt7922, not the ACL sink.  btusb sends commands over the
++ * control pipe instead, so nothing ever arms 0x01: ACL URBs submitted to it
++ * are NAKed indefinitely and, as btusb sets no URB timeout, hang in flight
++ * forever with no error path at all.  The symptom is a BR/EDR link that
++ * completes pairing and encryption but transmits no ACL data whatsoever --
++ * no Number of Completed Packets events, nothing on air, and a clean dmesg.
++ *
++ * Re-select bulk_tx_ep to the first bulk-OUT that is not 0x01/0x0b.  This is
++ * a no-op on parts exposing a single bulk-OUT, which is already 0x02.
++ */
++static void btusb_mtk_fixup_bulk_tx_ep(struct usb_interface *intf,
++				       struct btusb_data *data)
++{
++	struct usb_host_interface *alt = intf->cur_altsetting;
++	struct usb_endpoint_descriptor *epd;
++	int i;
++
++	for (i = 0; i < alt->desc.bNumEndpoints; ++i) {
++		epd = &alt->endpoint[i].desc;
++
++		if (!usb_endpoint_is_bulk_out(epd))
++			continue;
++		if (epd == data->bulk_tx_ep)
++			continue;
++		if (epd->bEndpointAddress == 0x01 ||
++		    epd->bEndpointAddress == 0x0b)
++			continue;
++
++		dev_info(&intf->dev, "mediatek: ACL TX endpoint 0x%02x -> 0x%02x\n",
++			 data->bulk_tx_ep->bEndpointAddress,
++			 epd->bEndpointAddress);
++		data->bulk_tx_ep = epd;
++		return;
++	}
++}
++
+ static int btusb_probe(struct usb_interface *intf,
+ 		       const struct usb_device_id *id)
+ {
+@@ -4090,6 +4133,9 @@ static int btusb_probe(struct usb_interface *intf,
+ 		return -ENODEV;
+ 	}
+ 
++	if (id->driver_info & BTUSB_MEDIATEK)
++		btusb_mtk_fixup_bulk_tx_ep(intf, data);
++
+ 	if (id->driver_info & BTUSB_AMP) {
+ 		data->cmdreq_type = USB_TYPE_CLASS | 0x01;
+ 		data->cmdreq = 0x2b;
+-- 
+2.55.0
