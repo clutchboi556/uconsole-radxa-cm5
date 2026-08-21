@@ -13,7 +13,7 @@ repo alone.
 
 | | |
 |---|---|
-| Kernel base | 7.1.5 (`CONFIG_LOCALVERSION="-ARCH-uc"` → `7.1.5-ARCH-uc`) |
+| Kernel base | 7.2 (`CONFIG_LOCALVERSION="-ARCH-uc"` → `7.2-ARCH-uc`) |
 | Userland | ARMtix / Arch Linux ARM aarch64, dinit |
 | Working | display, WiFi, Bluetooth, battery + charge LED, ethernet, NVMe, GPU, reboot, poweroff |
 
@@ -99,8 +99,8 @@ Note that **no GPU driver is patched**. `panthor` is unmodified upstream; see
 Cross-compiling on an x86_64 host is the tested path.
 
 ```sh
-curl -O https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.1.5.tar.xz
-tar -xf linux-7.1.5.tar.xz && cd linux-7.1.5
+curl -O https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.2.tar.xz
+tar -xf linux-7.2.tar.xz && cd linux-7.2
 git apply ../packages/linux-uconsole/patches/*.patch
 cp ../packages/linux-uconsole/config .config
 export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
@@ -144,7 +144,7 @@ has the combo PHY built in, and offers full-eMMC instead if it does not.
 
 ## Updating to a new stable kernel
 
-Within a 7.1.y series the patches are expected to apply unchanged — only ~145 lines
+Within a stable series the patches are expected to apply unchanged — only ~145 lines
 across 13 hunks touch existing upstream files; the rest are new files. Fetch the new
 tarball, apply the series, reuse the config with `make olddefconfig`.
 
@@ -153,6 +153,18 @@ and `make olddefconfig` changed **zero** symbols — the config in this repo is 
 7.1.5 generated, and it differs from the 7.1.3 one only in the version comment on
 line 3. The only DTB change was upstream reordering `reg`/`reg-names` on the two
 `rk3588-vdec` nodes.
+
+7.1.5 → 7.2 is the cautionary case: **all nine patches still applied clean, and the
+build broke anyway.** Mainline deleted `drm_panel_init()`, so patch 0001's driver no
+longer compiled even though nothing around it had moved and `patch` reported no fuzz.
+The fix was `devm_drm_panel_alloc()`, now carried in the patch. Treat *patches apply*
+and *APIs intact* as two separate checks across a major bump — the series applying is
+not evidence the tree will build.
+
+`make olddefconfig` on 7.2 changed 34 symbols, all upstream churn (new SoC pinctrl and
+clock drivers, `CONFIG_SCHED_CACHE`, `CONFIG_AS_HAS_SME`); every uConsole-relevant
+symbol carried over untouched. Diff the DTB structurally after the bump and confirm the
+NVMe-root node survived before you trust the image.
 
 Build to a **second** boot entry and keep the known-good kernel's `Image`, DTB and
 `/lib/modules` tree untouched. **Switch by editing `DEFAULT` in `extlinux.conf`, not
