@@ -66,7 +66,7 @@ diff --git a/drivers/bluetooth/btusb.c b/drivers/bluetooth/btusb.c
 index 830fefb..e009636 100644
 --- a/drivers/bluetooth/btusb.c
 +++ b/drivers/bluetooth/btusb.c
-@@ -4039,6 +4039,49 @@ static struct hci_drv btusb_hci_drv = {
+@@ -4063,6 +4063,49 @@ static struct hci_drv btusb_hci_drv = {
  	.specific_handlers	= btusb_hci_drv_specific_handlers,
  };
  
@@ -116,9 +116,9 @@ index 830fefb..e009636 100644
  static int btusb_probe(struct usb_interface *intf,
  		       const struct usb_device_id *id)
  {
-@@ -4090,6 +4133,9 @@ static int btusb_probe(struct usb_interface *intf,
- 		return -ENODEV;
- 	}
+@@ -4112,6 +4155,9 @@ static int btusb_probe(struct usb_interf
+ 	if (err)
+ 		goto err_free_data;
  
 +	if (id->driver_info & BTUSB_MEDIATEK)
 +		btusb_mtk_fixup_bulk_tx_ep(intf, data);
@@ -128,3 +128,4 @@ index 830fefb..e009636 100644
  		data->cmdreq = 0x2b;
 -- 
 2.55.0
+

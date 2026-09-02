@@ -1,7 +1,7 @@
 From 5d88f099731b2fab9d87f8f424b2213262c50ee8 Mon Sep 17 00:00:00 2001
 From: clutchboi556 <116775587+clutchboi556@users.noreply.github.com>
 Date: Thu, 30 Jul 2026 23:34:43 -0500
-Subject: [PATCH 5/8] iommu/arm-smmu-v3: skip device disable on shutdown
+Subject: [PATCH 5/9] iommu/arm-smmu-v3: skip device disable on shutdown
  (RK3588)
 
 The Rockchip clock controller is torn down earlier in device_shutdown(), so
@@ -11,20 +11,26 @@ returns, hanging reboot and poweroff forever.
 
 The SMMU is fully reset by the SoC on the next boot, so skipping the disable
 is safe here.
+
+Rebased onto 7.2.2: 7.2.1 added an impl_ops->device_disable() call inside this
+function, which broke the old context outright (a hard patch failure, not fuzz).
+It is skipped along with the rest of the teardown -- impl_ops is Tegra241 CMDQV
+only and is never populated on RK3588, so it was a no-op on this SoC anyway.
 ---
- drivers/iommu/arm/arm-smmu-v3/arm-smmu-v3.c | 11 ++++++++---
- 1 file changed, 8 insertions(+), 3 deletions(-)
+ drivers/iommu/arm/arm-smmu-v3/arm-smmu-v3.c | 17 ++++++++++++-----
+ 1 file changed, 12 insertions(+), 5 deletions(-)
 
 diff --git a/drivers/iommu/arm/arm-smmu-v3/arm-smmu-v3.c b/drivers/iommu/arm/arm-smmu-v3/arm-smmu-v3.c
-index e8d7dbe49..5da88a5f5 100644
 --- a/drivers/iommu/arm/arm-smmu-v3/arm-smmu-v3.c
 +++ b/drivers/iommu/arm/arm-smmu-v3/arm-smmu-v3.c
-@@ -5589,9 +5589,14 @@ static void arm_smmu_device_remove(struct platform_device *pdev)
+@@ -5521,11 +5521,18 @@ static void arm_smmu_device_remove(struct platform_device *pdev)
  
  static void arm_smmu_device_shutdown(struct platform_device *pdev)
  {
 -	struct arm_smmu_device *smmu = platform_get_drvdata(pdev);
 -
+-	if (smmu->impl_ops && smmu->impl_ops->device_disable)
+-		smmu->impl_ops->device_disable(smmu);
 -	arm_smmu_device_disable(smmu);
 +	/*
 +	 * ClockworkPi uConsole (Radxa CM5 / RK3588): the Rockchip clock
@@ -33,6 +39,10 @@ index e8d7dbe49..5da88a5f5 100644
 +	 * polls SMMU MMIO registers, and the unclocked read never returns -->
 +	 * reboot/poweroff hang forever. The SMMU is fully reset by the SoC on the
 +	 * next boot, so skipping the disable teardown here is safe.
++	 *
++	 * The impl_ops->device_disable() call 7.2.1 added here is skipped for the
++	 * same reason. It is Tegra241 CMDQV only -- impl_ops is never populated on
++	 * RK3588 -- so dropping it changes nothing on this SoC either way.
 +	 */
  }
  

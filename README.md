@@ -13,7 +13,7 @@ repo alone.
 
 | | |
 |---|---|
-| Kernel base | 7.2 (`CONFIG_LOCALVERSION="-ARCH-uc"` → `7.2-ARCH-uc`) |
+| Kernel base | 7.2.2 (`CONFIG_LOCALVERSION="-ARCH-uc"` → `7.2.2-ARCH-uc`) |
 | Userland | ARMtix / Arch Linux ARM aarch64, dinit |
 | Working | display, WiFi, Bluetooth, battery + charge LED, ethernet, NVMe, GPU, reboot, poweroff |
 
@@ -99,8 +99,8 @@ Note that **no GPU driver is patched**. `panthor` is unmodified upstream; see
 Cross-compiling on an x86_64 host is the tested path.
 
 ```sh
-curl -O https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.2.tar.xz
-tar -xf linux-7.2.tar.xz && cd linux-7.2
+curl -O https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.2.2.tar.xz
+tar -xf linux-7.2.2.tar.xz && cd linux-7.2.2
 git apply ../packages/linux-uconsole/patches/*.patch
 cp ../packages/linux-uconsole/config .config
 export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
@@ -165,6 +165,47 @@ not evidence the tree will build.
 clock drivers, `CONFIG_SCHED_CACHE`, `CONFIG_AS_HAS_SME`); every uConsole-relevant
 symbol carried over untouched. Diff the DTB structurally after the bump and confirm the
 NVMe-root node survived before you trust the image.
+
+### 7.2 → 7.2.2: use `git apply`, and do not let `patch` paper over drift
+
+This is the first *stable* bump in this repo's history where a patch genuinely stopped
+applying, and it is worth reading before the next one.
+
+**Always use `git apply`, never `patch -p1`.** `git apply` tolerates line offsets but
+refuses fuzz outright; `patch` silently accepts fuzz and reports it on stdout, where it
+is easy to miss in a build log. Two patches diverged here and only the strict tool
+distinguished them:
+
+- **0005 hard-failed.** 7.2.1 added an `impl_ops->device_disable()` call *inside*
+  `arm_smmu_device_shutdown()` — the exact function 0005 empties — so the removed block
+  no longer matched. `patch` could not rescue this one either; it needed a real rebase.
+  The call is Tegra241 CMDQV only and `impl_ops` is never populated on RK3588, so it is
+  skipped along with the rest of the teardown and nothing changes on this SoC.
+- **0009 needed fuzz 2, and had since 7.2.** Its second hunk keyed on the error path
+  after `usb_find_common_endpoints()`, which upstream had changed to
+  `goto err_free_data`. `patch` placed it correctly anyway, so the shipped 7.2 kernel was
+  fine — dmesg on the device confirms `mediatek: ACL TX endpoint 0x01 -> 0x02` — but
+  `git apply` had been failing on it the whole time, which meant the build recipe printed
+  in this README could not actually reproduce the kernel the repo claimed to target.
+  Both hunks have been regenerated against 7.2.2 and now apply with no offset and no fuzz.
+
+Both patches are rebased. All nine now pass `git apply --check` against a pristine 7.2.2
+tarball, the series applies atomically, and `make olddefconfig` changes no real symbols —
+the only deltas are host-toolchain stamps (`CONFIG_AS_VERSION`, `CONFIG_LD_VERSION`,
+`CONFIG_RUSTC_*`), which track the build machine, not the kernel.
+
+> **Booted and verified on hardware 2026-09-02.** `7.2.2-ARCH-uc` came up on the first
+> try: GPU accel live (`Mali-G610 MC4 (Panfrost)` via `eglinfo`, `gpu_inject` loaded with
+> vermagic `7.2.2-ARCH-uc`), WiFi associated on 5 GHz with `country US: DFS-FCC`, battery
+> charging, and patch 0009 active in dmesg (`mediatek: ACL TX endpoint 0x01 -> 0x02`).
+> Before deploying, the series was checked against a pristine 7.2.2 tarball and
+> **reproduced the built source byte for byte**, and the DTB was diffed structurally
+> against the running 7.2.0 one — 23 `status = "okay"` nodes in both, zero node removals.
+>
+> **Still unexercised: poweroff/reboot _from_ 7.2.2.** Patch 0005 is the one that was
+> rebased for this release, and it is a shutdown-path patch, so that is the check that
+> still owes an answer. Deploy to a **second** `extlinux` entry regardless and keep the
+> previous kernel's `Image`, DTB and `/lib/modules` tree intact.
 
 Build to a **second** boot entry and keep the known-good kernel's `Image`, DTB and
 `/lib/modules` tree untouched. **Switch by editing `DEFAULT` in `extlinux.conf`, not
