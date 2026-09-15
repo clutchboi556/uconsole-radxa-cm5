@@ -13,7 +13,7 @@ repo alone.
 
 | | |
 |---|---|
-| Kernel base | 7.2.2 (`CONFIG_LOCALVERSION="-ARCH-uc"` → `7.2.2-ARCH-uc`) |
+| Kernel base | 7.2.6 (`CONFIG_LOCALVERSION="-ARCH-uc"` → `7.2.6-ARCH-uc`) |
 | Userland | ARMtix / Arch Linux ARM aarch64, dinit |
 | Working | display, WiFi, Bluetooth, battery + charge LED, ethernet, NVMe, GPU, reboot, poweroff |
 
@@ -99,8 +99,8 @@ Note that **no GPU driver is patched**. `panthor` is unmodified upstream; see
 Cross-compiling on an x86_64 host is the tested path.
 
 ```sh
-curl -O https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.2.2.tar.xz
-tar -xf linux-7.2.2.tar.xz && cd linux-7.2.2
+curl -O https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.2.6.tar.xz
+tar -xf linux-7.2.6.tar.xz && cd linux-7.2.6
 git apply ../packages/linux-uconsole/patches/*.patch
 cp ../packages/linux-uconsole/config .config
 export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
@@ -202,10 +202,31 @@ the only deltas are host-toolchain stamps (`CONFIG_AS_VERSION`, `CONFIG_LD_VERSI
 > **reproduced the built source byte for byte**, and the DTB was diffed structurally
 > against the running 7.2.0 one — 23 `status = "okay"` nodes in both, zero node removals.
 >
-> **Still unexercised: poweroff/reboot _from_ 7.2.2.** Patch 0005 is the one that was
-> rebased for this release, and it is a shutdown-path patch, so that is the check that
-> still owes an answer. Deploy to a **second** `extlinux` entry regardless and keep the
-> previous kernel's `Image`, DTB and `/lib/modules` tree intact.
+> **Reboot _from_ 7.2.2 was proven the same day** — 0005 being a shutdown-path patch, that
+> was the check this release owed. Every later bump has come up through an ordinary reboot
+> from the kernel before it.
+
+### 7.2.2 → 7.2.6: no patch changes, but read the overlaps
+
+All nine patches pass `git apply` against pristine 7.2.5 and 7.2.6 unchanged. 7.2.6 is a
+large stable release (1816 commits), and it touches three files the series also
+touches, so those were read rather than trusted to the apply check:
+
+- `arm-smmu-v3.c` changes an endian type and converts `arm_smmu_write_reg_sync()` to an
+  atomic poll. `arm_smmu_device_shutdown()`, the function 0005 empties, is unchanged.
+- `btusb.c` gains only Qualcomm fixes and a `match_id` assignment above 0009's anchor;
+  nothing in the MediaTek endpoint path moves.
+- `drivers/video/backlight/Kconfig` changes a neighbouring driver's entry.
+
+`make olddefconfig` drops three `is not set` lines for symbols upstream removed; the
+rest is host-toolchain stamps, so the config here is unchanged. The DTB carries the same
+23 `status = "okay"` nodes as 7.2.5's, the only difference being an upstream `hclk` on
+the RK3588 DisplayPort node.
+
+> **Booted and verified on hardware 2026-09-15.** `7.2.6-ARCH-uc`, `Mali-G610 MC4
+> (Panfrost)` via `eglinfo` with `gpu_inject` at vermagic `7.2.6-ARCH-uc`, WiFi on 5 GHz
+> (`country US: DFS-FCC`), battery charging, patch 0009 active. The series applied with
+> `git apply` to the `v7.2.6` tag reproduced the built tree exactly.
 
 Build to a **second** boot entry and keep the known-good kernel's `Image`, DTB and
 `/lib/modules` tree untouched. **Switch by editing `DEFAULT` in `extlinux.conf`, not
