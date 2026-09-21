@@ -1,0 +1,128 @@
+#!/bin/bash
+# wifi-reset -- re-initialise the MT7961 WiFi chip without a reboot.
+#
+# `nmcli radio wifi off/on` (the bar switch, network-menu) only takes the
+# interface down and up. It never resets the chip or reloads its firmware, so a
+# wedged MT7961 stays wedged -- 2026-09-20: 15 min of NM activations with zero
+# scans or auth attempts ever reaching the radio, healed only by a reboot.
+# Rebinding mt7921u re-runs probe, which resets the chip and re-downloads its
+# firmware: the part of a reboot that actually fixed it.
+#
+# Only the WiFi interface of the dongle is rebound. btusb sits on the other
+# interfaces of the same USB device and is left alone, so Bluetooth survives.
+# If the rebind does not bring the interface back, fall back to de/re-authorising
+# the whole USB device -- that one DOES bounce Bluetooth.
+#
+# exit 0 = interface back (not necessarily associated yet)
+#      1 = not root / dongle not found   2 = another reset running
+#      3 = failed, or the kernel is stuck in the driver -- reboot needed
+#
+# wifi-reset --check   shows which USB device/interface it would rebind; no-op.
+
+IF=${WIFI_IF:-wlan0}
+DRV=mt7921u
+VID=0e8d PID=7961
+LOG=/var/log/wifi-watchdog.log
+LOCK=/run/wifi-reset.lock
+SYSCALL_WAIT=30   # unbind can block in the kernel on a hung chip
+IF_WAIT=30        # probe + firmware download is ~5 s when healthy
+
+stamp() { printf '%s u%.0f' "$(date '+%F %T')" "$(cut -d' ' -f1 /proc/uptime)"; }
+say() { printf '%s RESET %s\n' "$(stamp)" "$*" | tee -a "$LOG" >&2; }
+
+# Root has no session bus, so aim at the invoking user's (same as uc-repeater).
+notify() {
+	local uid user
+	uid=${SUDO_UID:-1000}
+	user=${SUDO_USER:-$(id -nu "$uid" 2>/dev/null)}
+	[ -n "$user" ] || return 0
+	[ -S "/run/user/$uid/bus" ] || return 0
+	sudo -u "$user" env \
+		DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
+		notify-send -u "${3:-normal}" -a Wi-Fi -i network-wireless "$1" "$2" \
+		>/dev/null 2>&1 || :
+}
+
+fail() { say "FAILED: $*"; notify "Wi-Fi reset failed" "$* -- reboot to recover" critical; exit 3; }
+
+# Write to a sysfs knob without letting a D-state write hang us forever: run
+# it in the background and give up waiting (the write itself can't be killed).
+sysfs_write() {
+	local val=$1 knob=$2 pid i
+	( echo "$val" >"$knob" ) 2>/dev/null &
+	pid=$!
+	for ((i = 0; i < SYSCALL_WAIT; i++)); do
+		kill -0 "$pid" 2>/dev/null || { wait "$pid"; return; }
+		sleep 1
+	done
+	fail "write '$val' to $knob still blocked after ${SYSCALL_WAIT}s (kernel stuck in $DRV)"
+}
+
+wait_for_if() {
+	local i
+	for ((i = 0; i < IF_WAIT; i++)); do
+		[ -e "/sys/class/net/$IF" ] && return 0
+		sleep 1
+	done
+	return 1
+}
+
+[ "$(id -u)" = 0 ] || { echo "wifi-reset: must run as root" >&2; exit 1; }
+
+# Never hand this fd to anything we spawn that might outlive us.
+exec 9>"$LOCK"
+flock -n 9 || { say "BUSY -- another reset is running"; exit 2; }
+
+usbdev=""
+for d in /sys/bus/usb/devices/*; do
+	[ "$(cat "$d/idVendor" 2>/dev/null)" = "$VID" ] &&
+	[ "$(cat "$d/idProduct" 2>/dev/null)" = "$PID" ] && { usbdev=${d##*/}; break; }
+done
+[ -n "$usbdev" ] || { say "no $VID:$PID on USB -- dongle gone, nothing to rebind"; exit 1; }
+
+# The WiFi interface is the one bound to mt7921u -- or, if a previous attempt
+# left it unbound, the one interface with no driver at all (btusb has the rest).
+iface=""
+for i in /sys/bus/usb/devices/"$usbdev":*; do
+	[ "$(basename "$(readlink -f "$i/driver" 2>/dev/null)")" = "$DRV" ] && { iface=${i##*/}; break; }
+done
+if [ -z "$iface" ]; then
+	for i in /sys/bus/usb/devices/"$usbdev":*; do
+		[ -e "$i/driver" ] || { iface=${i##*/}; break; }
+	done
+fi
+
+# --check: report what would be rebound, touch nothing.
+[ "${1:-}" = --check ] && { echo "usb=$usbdev iface=${iface:-?} driver=$DRV"; exit 0; }
+
+say "start (usb=$usbdev iface=${iface:-?} by=${SUDO_USER:-${WIFI_RESET_BY:-root}})"
+
+if [ -n "$iface" ]; then
+	[ -e "/sys/bus/usb/drivers/$DRV/$iface" ] && sysfs_write "$iface" "/sys/bus/usb/drivers/$DRV/unbind"
+	sleep 1
+	sysfs_write "$iface" "/sys/bus/usb/drivers/$DRV/bind"
+	if wait_for_if; then
+		say "rebind OK -- $IF is back"
+	else
+		say "rebind did not bring $IF back -- re-authorising the whole USB device (bounces Bluetooth too)"
+		iface=""
+	fi
+fi
+
+if [ -z "$iface" ]; then
+	sysfs_write 0 "/sys/bus/usb/devices/$usbdev/authorized"
+	sleep 2
+	sysfs_write 1 "/sys/bus/usb/devices/$usbdev/authorized"
+	wait_for_if || fail "$IF did not come back after re-authorising $usbdev"
+	say "re-authorise OK -- $IF is back"
+fi
+
+# A fresh device must not inherit a device-level autoconnect block from before
+# (see uc-repeater: `dev disconnect` blocks survive everything but this).
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+	nmcli -g GENERAL.STATE dev show "$IF" >/dev/null 2>&1 && break
+	sleep 1
+done
+nmcli dev set "$IF" autoconnect yes >/dev/null 2>&1 || say "note: nmcli dev set $IF autoconnect yes failed"
+notify "Wi-Fi adapter reset" "Chip re-initialised; reconnecting…"
+exit 0

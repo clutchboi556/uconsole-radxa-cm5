@@ -1,0 +1,30 @@
+// Grant the wheel group NetworkManager control without a password prompt.
+//
+// The waybar network menu (~/.local/bin/network-menu-fuzzel.sh) reported "not
+// authorized" during a WiFi outage. The shipped Arch rule
+// (/usr/share/polkit-1/rules.d/org.freedesktop.NetworkManager.rules) only
+// covers settings.modify.system, and only when subject.local holds; the
+// remaining actions fall back to the .policy defaults, where
+// enable-disable-wifi is allow_active=yes / allow_inactive=NO and
+// network-control and wifi.scan drop to auth_admin for any subject polkit
+// cannot place in an active local session.
+//
+// That is precisely the state this box lands in when a sway session loses its
+// elogind registration -- which is what happened here: the re-login left a
+// 0-minute session in wtmp and a stale Xwayland socket, and waybar did not
+// come up either. Keying on group membership instead of session state means
+// the recovery menu keeps working exactly when it is most needed, rather than
+// failing in the same breath as the session that owns it.
+//
+// Trade-off: any process running as a wheel user -- including a plain ssh
+// login -- can now change network settings with no password. armtix is the
+// only account on this handheld and is already granted settings.modify.system
+// unconditionally by the rule above, so this widens an existing hole rather
+// than opening a new one. Narrow it (add && subject.active) if this box ever
+// gains a second user.
+polkit.addRule(function(action, subject) {
+    if (action.id.indexOf("org.freedesktop.NetworkManager.") === 0 &&
+        subject.isInGroup("wheel")) {
+        return polkit.Result.YES;
+    }
+});

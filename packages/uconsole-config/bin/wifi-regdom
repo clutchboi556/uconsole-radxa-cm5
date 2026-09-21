@@ -1,0 +1,37 @@
+#!/bin/sh
+# Pin the 802.11 regulatory domain to US at boot.
+#
+# Why this exists: wireless-regdb was never installed on this box, so cfg80211
+# came up with country 00 (WORLD). Under WORLD every 5 GHz band is flagged
+# NO-IR/PASSIVE-SCAN and TX power is clamped to 20 dBm, so the card could not
+# initiate on the 5 GHz BSSes of the "home" mesh. Each roam attempt onto one
+# failed authentication, wpa_supplicant pushed that BSSID onto its ignore list,
+# and the ignore timer escalated 10s -> 60s -> 120s until every BSS for the
+# SSID was ignored at once -- a total drop with nothing left to auto-reconnect
+# to. See /var/log/dinit/wpa_supplicant.log for the escalation trail.
+#
+# modprobe.d sets ieee80211_regdom=US as the primary mechanism; this service is
+# the belt-and-braces pass, because the module param only takes effect if
+# regulatory.db loaded successfully at module init, and a "reg reload" here
+# recovers the case where it did not.
+set -u
+
+# cfg80211 is a module here (CONFIG_CFG80211=m) and is pulled in by mt7921.
+# Wait for a wiphy to appear rather than racing the USB probe of the MT7961.
+i=0
+while [ "$i" -lt 60 ]; do
+    if [ -n "$(ls -A /sys/class/ieee80211 2>/dev/null)" ]; then
+        break
+    fi
+    sleep 0.5
+    i=$((i + 1))
+done
+
+# Re-read /lib/firmware/regulatory.db. cfg80211 caches the boot-time load
+# result, so if the db was missing or unreadable then, every later "reg set" is
+# silently ignored and the domain stays 00. NL80211_CMD_RELOAD_REGDB clears
+# that without touching the radio -- important, because this box is routinely
+# administered over wlan0 and must never bounce the interface to fix config.
+iw reg reload 2>/dev/null || true
+sleep 1
+exec iw reg set US

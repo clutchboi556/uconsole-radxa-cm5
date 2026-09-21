@@ -1,0 +1,6 @@
+type            = process
+command         = /usr/local/bin/wifi-watchdog.sh
+restart         = true
+smooth-recovery = true
+depends-on      = NetworkManager
+logfile         = /var/log/dinit/wifi-watchdog.log

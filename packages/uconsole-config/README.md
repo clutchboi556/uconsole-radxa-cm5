@@ -11,7 +11,7 @@ Targets **dinit** (ARMtix), not systemd.
 
 ## Services
 
-Enable by symlinking into `/etc/dinit.d/boot.d/`. Nine of these are boot-enabled on
+Enable by symlinking into `/etc/dinit.d/boot.d/`. Twelve of these are boot-enabled on
 the reference device; the rest are on-demand.
 
 | Service | Purpose |
@@ -29,6 +29,10 @@ the reference device; the rest are on-demand.
 | `clock-step` | Steps the clock at boot — **this board has no RTC** |
 | `panel-autorecover` | Recovers the CWU50 DSI panel if it wedges on a cold power-on |
 | `root-ro` | Placeholder (`/bin/true`) |
+| `wifi-regdom` | Pins the regulatory domain to US before NetworkManager starts |
+| `wifi-blackbox` | Passive WiFi recorder → `/var/log/wifi-blackbox.log` |
+| `wifi-watchdog` | Resets the MT7961 when it goes mute (see below) |
+| `NetworkManager` | **Replaces** `networkmanager-dinit`'s file to add a log file — see below |
 
 ### Two services encode hard-won failure modes
 
@@ -63,6 +67,10 @@ this failing means no package management.
 | `kbd-backlight-follow` | Host half of the raw-HID backlight protocol |
 | `hardpoweroff` / `hardreboot` | Forced power-off / reset paths |
 | `xssidle` | X screensaver idle-time query |
+| `wifi-regdom` | `iw reg reload` then `iw reg set US`, once a wiphy exists |
+| `wifi-reset` | Re-initialises the MT7961 without a reboot. Invoked via NOPASSWD sudo |
+| `wifi-watchdog.sh` | Detects a mute radio and calls `wifi-reset` |
+| `wifi-blackbox.sh` | Logs NM state, `iw` events and the autoconnect trap state |
 
 > **`backlight-idle.sh` must never be "improved" into using DPMS.** The CWU50 panel
 > wedges if the DSI link is slept and woken. Turning the backlight off looks the
@@ -72,12 +80,74 @@ this failing means no package management.
 Both halves are required — the firmware alone does nothing, because nothing sends
 it the display-state report. The firmware side lives in a QMK tree, not here.
 
+## WiFi (MT7961 over USB)
+
+The WiFi is a MediaTek MT7961 USB dongle (`0e8d:7961`, driver `mt7921u`) on the
+internal hub. The CM5 has no WiFi of its own. The dongle has failed in three
+different ways, and each piece here exists because of one of them.
+
+**No regulatory database → 5 GHz roaming dropped the SSID.** Without
+`wireless-regdb` cfg80211 sits at country `00`, which marks every 5 GHz channel
+no-initiate. Each roam onto a 5 GHz BSS failed, and wpa_supplicant's per-BSSID
+ignore timer escalated until every BSS was ignored at once. Install
+`wireless-regdb`; `modprobe/cfg80211-regdom.conf` and the `wifi-regdom` service
+then pin the domain. **`iw reg reload` must come before `iw reg set`**: cfg80211
+caches a failed boot-time database load, and after that a plain `set` is silently
+ignored. The country is hard-coded to `US` in both files.
+
+**The chip can wedge with NetworkManager still trying.** Seen 2026-09-20: mac80211
+dropped the AP for inactivity, then for 15 minutes NetworkManager ran about ten
+activations while the radio produced no scan, authenticate or associate event at
+all. The dongle stayed enumerated and dmesg showed no driver error. The WiFi
+on/off switch cannot fix this: `nmcli radio wifi off/on` only takes the
+interface down and up, and never resets the chip or reloads its firmware.
+Only a reboot did.
+
+- `wifi-reset` rebinds only the `mt7921u` interface of the dongle, which re-runs
+  probe and re-downloads the firmware. `btusb` owns the dongle's other
+  interfaces, so Bluetooth survives. If `wlan0` does not come back, it falls back
+  to de- and re-authorising the whole USB device, which does bounce Bluetooth.
+  Sysfs writes are backgrounded so an unbind stuck in the kernel cannot hang it
+  (exit 3 = reboot needed). `wifi-reset --check` shows what it would rebind
+  without touching anything.
+- `wifi-watchdog` runs it automatically when **all** of these hold: not connected,
+  WiFi enabled, not rfkilled, device autoconnect on, repeater down, no radio event
+  for 180 s (30 s right after WiFi is switched on), **and** a scan it triggers
+  itself gets no answer within 20 s. That last probe is what separates a wedged
+  chip from a healthy one that is simply out of range. At most 3 resets an hour,
+  then a notification to reboot.
+- The omarchy-artix network panel shows a reset button when `wifi-reset` is
+  installed (omarchy-artix patch 0024).
+
+**Nothing recorded why.** No journal, no syslog. `wifi-blackbox` is a strictly
+passive recorder — `nmcli monitor` and `iw event` are netlink listeners, and its
+sampler uses `--rescan no` — so it never asks the radio to do anything. Every
+line carries monotonic uptime next to the wall clock, because this board boots
+to 1970. It also size-caps NetworkManager's log, since there is no logrotate.
+
+⚠ **`dinit.d/NetworkManager` replaces a file owned by `networkmanager-dinit`.**
+The package runs `NetworkManager -n` with no log file. NetworkManager's
+logging backend is syslog, so with no syslog daemon every message was
+discarded. This version adds `logfile =`, and `--debug`, which is what actually
+sends messages to stderr. Because the file belongs to the package, **a
+`networkmanager-dinit` upgrade silently puts the original back** unless
+`/etc/pacman.conf` has `NoUpgrade = etc/dinit.d/NetworkManager`.
+`networkmanager/98-logging.conf` narrows the log domains so the file stays readable.
+
+⚠ `wifi-blackbox.sh` and `wifi-watchdog.sh` clear their trap before `kill 0`. The
+old `trap 'kill 0' EXIT INT TERM` makes bash 5.3 re-enter its own handler, and
+it segfaulted on every stop on this board.
+
 ## Configuration files
 
 | File | Purpose |
 |---|---|
 | `udev/99-uconsole-power.rules` | AC/battery switching on power-supply events |
 | `modprobe/blacklist-mt7961-bt.conf` | Keeps BT out of early boot — see above |
+| `modprobe/cfg80211-regdom.conf` | `ieee80211_regdom=US` — see WiFi |
+| `networkmanager/98-logging.conf` | → `/etc/NetworkManager/conf.d/`; narrows log domains |
+| `polkit/49-nm-wheel.rules` | → `/etc/polkit-1/rules.d/`; wheel gets NetworkManager control with no password prompt, so the network menu still works when the session has lost its elogind registration. Trade-off: that includes a plain ssh login |
+| `sudoers/*` | → `/etc/sudoers.d/`, mode 0440; NOPASSWD rules for `set-backlight`, `bgclamp`, `eth-toggle`, `wifi-reset`. **These name the user `armtix`** — rewrite for another username, and check each with `visudo -cf` before installing |
 | `keyd/default.conf` | Moonlight shortcut chords (hold A + letter) |
 | `xorg/10-noblank.conf` | Prevents X blanking the panel |
 | `xorg/20-rotate.conf` | Panel is physically mounted rotated |
