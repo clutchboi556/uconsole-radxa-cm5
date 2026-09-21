@@ -4,10 +4,10 @@
 # Touches ONLY the backlight brightness (OCP8178), NEVER the DSI panel / DPMS,
 # because the CWU50 panel wedges if it is ever slept/woken. Idle time comes from
 # the X screensaver extension (xssidle); brightness is set via the NOPASSWD sudo
-# helper /usr/local/bin/set-backlight (reliable regardless of sysfs perms).
+# helper /usr/bin/set-backlight (reliable regardless of sysfs perms).
 BL=/sys/class/backlight/backlight
-IDLE=/usr/local/bin/xssidle
-SET="sudo -n /usr/local/bin/set-backlight"
+IDLE=/usr/bin/xssidle
+SET="sudo -n /usr/bin/set-backlight"
 TIMEOUT_MS=120000        # 2 min idle -> backlight off
 POLL=4                   # seconds between checks
 state=on

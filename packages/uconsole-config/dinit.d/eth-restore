@@ -1,5 +1,5 @@
 type       = scripted
-command    = /usr/local/bin/eth-toggle restore
+command    = /usr/bin/eth-toggle restore
 logfile    = /var/log/dinit/eth-restore.log
 waits-for  = NetworkManager
 restart    = false

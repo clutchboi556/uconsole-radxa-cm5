@@ -1,0 +1,79 @@
+# uconsole-config -- OS bring-up for the uConsole on Radxa CM5 / CM5 Lite.
+#
+# The files live beside this PKGBUILD in the repo rather than in source=(),
+# because they ARE the source: listing ~50 local files with checksums would
+# only add a second place to forget one. package() reads them from $startdir.
+#
+# aarch64, not any: bin/xssidle is a prebuilt aarch64 ELF. Nothing is
+# compiled here, so it packages fine on an x86 build host:
+#   makepkg --config <(sed 's/^CARCH=.*/CARCH="aarch64"/' /etc/makepkg.conf)
+
+pkgname=uconsole-config
+pkgver=2026.09.21
+pkgrel=1
+pkgdesc="uConsole (Radxa CM5) system bring-up: dinit services, power, panel, Bluetooth and WiFi recovery"
+arch=('aarch64')
+url="https://github.com/clutchboi556/uconsole-radxa-cm5"
+license=('GPL-2.0-only')
+depends=(
+  'bash' 'dinit' 'sudo' 'polkit' 'util-linux' 'python'
+  'networkmanager' 'iw' 'wireless-regdb' 'ntp'
+)
+optdepends=(
+  'keyd: Moonlight key chords (keyd service)'
+  'bluez: Bluetooth (bluetoothd service)'
+  'libnotify: desktop notifications from wifi-reset / wifi-watchdog'
+  'libxss: xssidle / backlight-idle.sh (X11 session only)'
+)
+# The stock networkmanager-dinit runs NetworkManager with no log file, and its
+# only backend is syslog -- which this board does not have. Owning the service
+# file (and listing it in backup) keeps the logging edit across upgrades.
+provides=('networkmanager-dinit')
+conflicts=('networkmanager-dinit')
+replaces=('networkmanager-dinit')
+install=uconsole-config.install
+options=('!strip' '!debug')
+
+_etc_dinit=(bluetoothd bluetooth-mt7961 clock-step eth-restore gpu-accel
+  kbd-backlight-follow keyd NetworkManager network-online panel-autorecover
+  root-ro uconsole-power watchdog-pet wifi-blackbox wifi-regdom wifi-watchdog
+  zram-swap)
+_sudoers=(10-backlight bgclamp eth-toggle wifi-reset)
+
+backup=(
+  "${_etc_dinit[@]/#/etc/dinit.d/}"
+  "${_sudoers[@]/#/etc/sudoers.d/}"
+  'etc/keyd/default.conf'
+)
+
+package() {
+  local src=$startdir f
+
+  for f in "$src"/bin/*; do
+    install -Dm755 "$f" "$pkgdir/usr/bin/${f##*/}"
+  done
+
+  for f in "${_etc_dinit[@]}"; do
+    install -Dm644 "$src/dinit.d/$f" "$pkgdir/etc/dinit.d/$f"
+  done
+
+  # Must match the sudo package's own directory mode, or pacman warns on
+  # every transaction. Each rule is syntax-checked here, because a broken
+  # sudoers.d file locks everyone out of sudo.
+  install -dm750 "$pkgdir/etc/sudoers.d"
+  for f in "${_sudoers[@]}"; do
+    visudo -cqf "$src/sudoers/$f" || { error "sudoers/$f fails visudo"; return 1; }
+    install -m440 "$src/sudoers/$f" "$pkgdir/etc/sudoers.d/$f"
+  done
+
+  install -Dm644 "$src/keyd/default.conf"    "$pkgdir/etc/keyd/default.conf"
+  install -Dm644 -t "$pkgdir/usr/lib/modprobe.d"            "$src"/modprobe/*.conf
+  install -Dm644 -t "$pkgdir/usr/lib/udev/rules.d"          "$src"/udev/*.rules
+  install -Dm644 -t "$pkgdir/usr/lib/NetworkManager/conf.d" "$src"/networkmanager/*.conf
+  install -Dm644 -t "$pkgdir/usr/share/polkit-1/rules.d"    "$src"/polkit/*.rules
+  install -Dm644 -t "$pkgdir/usr/share/X11/xorg.conf.d"     "$src"/xorg/*.conf
+
+  # A template for the installer, not a live boot file.
+  install -Dm644 "$src/boot/extlinux.conf.in" "$pkgdir/usr/share/uconsole-config/extlinux.conf.in"
+  install -Dm644 "$src/README.md"             "$pkgdir/usr/share/doc/uconsole-config/README.md"
+}

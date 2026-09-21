@@ -1,0 +1,56 @@
+# Boot-enable the services the reference device runs. Enabling a dinit
+# service = a symlink in /etc/dinit.d/boot.d.
+#
+# Deliberately NOT enabled:
+#   watchdog-pet       retired -- caused boot loops; kept for reference only
+#   gpu-accel          its guard ships with uconsole-gpu-accel, not here
+#   clock-step         ntpd's own service does this job on the reference device
+#   network-online     a dependency target, pulled in by what needs it
+#   panel-autorecover, root-ro   on demand / placeholder
+_boot_services="NetworkManager wifi-regdom wifi-blackbox wifi-watchdog
+  uconsole-power zram-swap eth-restore kbd-backlight-follow
+  bluetooth-mt7961 bluetoothd keyd"
+
+_all_services="bluetoothd bluetooth-mt7961 clock-step eth-restore gpu-accel
+  kbd-backlight-follow keyd NetworkManager network-online panel-autorecover
+  root-ro uconsole-power watchdog-pet wifi-blackbox wifi-regdom wifi-watchdog
+  zram-swap"
+
+# A service whose program is not installed is skipped: it would only fail
+# at every boot.
+_runnable() {
+  case $1 in
+    keyd)       [ -x /usr/bin/keyd ] ;;
+    bluetoothd) [ -x /usr/lib/bluetooth/bluetoothd ] ;;
+    *)          true ;;
+  esac
+}
+
+post_install() {
+  local s enabled=""
+  mkdir -p /etc/dinit.d/boot.d
+  for s in $_boot_services; do
+    [ -e "/etc/dinit.d/boot.d/$s" ] && continue
+    _runnable "$s" || { echo ":: uconsole-config: not enabling $s (not installed)"; continue; }
+    ln -s "../$s" "/etc/dinit.d/boot.d/$s" && enabled="$enabled $s"
+  done
+  [ -n "$enabled" ] && echo ":: uconsole-config: boot-enabled:$enabled"
+  echo ":: uconsole-config: NOPASSWD sudo rules apply to the wheel group"
+  return 0
+}
+
+# Upgrades never touch enablement: what you turned off stays off.
+post_upgrade() {
+  return 0
+}
+
+# A boot.d link to a service file that no longer exists makes dinit fail to
+# load the boot service, so remove the links along with the files.
+post_remove() {
+  local s
+  for s in $_all_services; do
+    [ -L "/etc/dinit.d/boot.d/$s" ] && [ ! -e "/etc/dinit.d/$s" ] &&
+      rm -f "/etc/dinit.d/boot.d/$s"
+  done
+  return 0
+}

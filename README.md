@@ -51,6 +51,7 @@ packages/uconsole-gpu-accel/
   gpu_inject.c        runtime DT overlay — Lite only, no-ops on full CM5
   gpu-accel-guard     boot integration with a try-once loop breaker
 packages/uconsole-config/
+  PKGBUILD            pacman package (aarch64) -- the way to install all of it
   dinit.d/ bin/       services + helpers: power, panel, BT, WiFi recovery
   modprobe/ udev/     kernel-module and device policy
   sudoers/ polkit/    NOPASSWD helpers, NetworkManager control for wheel

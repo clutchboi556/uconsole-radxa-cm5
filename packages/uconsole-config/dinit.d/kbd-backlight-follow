@@ -1,4 +1,4 @@
 type            = process
-command         = /usr/bin/python3 /usr/local/bin/kbd-backlight-follow
+command         = /usr/bin/python3 /usr/bin/kbd-backlight-follow
 smooth-recovery = true
 logfile         = /var/log/dinit/kbd-backlight-follow.log

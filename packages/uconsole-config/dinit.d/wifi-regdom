@@ -1,5 +1,5 @@
 type       = scripted
-command    = /usr/local/bin/wifi-regdom
+command    = /usr/bin/wifi-regdom
 logfile    = /var/log/dinit/wifi-regdom.log
 before     = NetworkManager
 restart    = false

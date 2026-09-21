@@ -9,10 +9,39 @@ working device.
 
 Targets **dinit** (ARMtix), not systemd.
 
+## Building and installing
+
+This directory is a pacman package. Nothing is compiled, but `bin/xssidle` is a
+prebuilt aarch64 binary, so it is `arch=('aarch64')`. It still packages fine on
+an x86 host:
+
+```sh
+makepkg --config <(sed 's/^CARCH=.*/CARCH="aarch64"/' /etc/makepkg.conf)
+sudo pacman -U uconsole-config-*.pkg.tar.zst      # on the uConsole
+```
+
+Where things land: programs in `/usr/bin`, dinit services and sudoers rules in
+`/etc` (listed in `backup=`, so local edits survive upgrades), and modprobe,
+udev, NetworkManager, polkit and X11 snippets in their `/usr/lib` or
+`/usr/share` package locations.
+
+A first install boot-enables the services the reference device runs
+(`uconsole-config.install`), skipping any whose program is not installed.
+Upgrades never change what is enabled. Removal deletes the boot links along
+with the service files, because a dangling `boot.d` link stops dinit loading
+its boot service.
+
+**Moving a hand-installed box onto the package:** the old copies in
+`/usr/local/bin` and `/etc` must go, and every caller that runs a helper
+through `sudo` by full path must move to `/usr/bin` — sudo matches NOPASSWD
+rules by path, so an old path just asks for a password.
+
 ## Services
 
-Enable by symlinking into `/etc/dinit.d/boot.d/`. Twelve of these are boot-enabled on
-the reference device; the rest are on-demand.
+A dinit service is enabled by a symlink in `/etc/dinit.d/boot.d/`. Eleven of these
+are boot-enabled on the reference device, and the package's first install enables
+the same eleven. `gpu-accel` is also enabled there, but its guard ships with
+`uconsole-gpu-accel`. The rest are on-demand.
 
 | Service | Purpose |
 |---|---|
@@ -129,9 +158,10 @@ to 1970. It also size-caps NetworkManager's log, since there is no logrotate.
 The package runs `NetworkManager -n` with no log file. NetworkManager's
 logging backend is syslog, so with no syslog daemon every message was
 discarded. This version adds `logfile =`, and `--debug`, which is what actually
-sends messages to stderr. Because the file belongs to the package, **a
-`networkmanager-dinit` upgrade silently puts the original back** unless
-`/etc/pacman.conf` has `NoUpgrade = etc/dinit.d/NetworkManager`.
+sends messages to stderr. That file used to belong to `networkmanager-dinit`,
+whose upgrades silently put the original back. So this package
+`provides`/`conflicts`/`replaces` `networkmanager-dinit` and owns the file itself,
+in `backup=`. `networkmanager-dinit` contains nothing else.
 `networkmanager/98-logging.conf` narrows the log domains so the file stays readable.
 
 ⚠ `wifi-blackbox.sh` and `wifi-watchdog.sh` clear their trap before `kill 0`. The
@@ -145,9 +175,9 @@ it segfaulted on every stop on this board.
 | `udev/99-uconsole-power.rules` | AC/battery switching on power-supply events |
 | `modprobe/blacklist-mt7961-bt.conf` | Keeps BT out of early boot — see above |
 | `modprobe/cfg80211-regdom.conf` | `ieee80211_regdom=US` — see WiFi |
-| `networkmanager/98-logging.conf` | → `/etc/NetworkManager/conf.d/`; narrows log domains |
-| `polkit/49-nm-wheel.rules` | → `/etc/polkit-1/rules.d/`; wheel gets NetworkManager control with no password prompt, so the network menu still works when the session has lost its elogind registration. Trade-off: that includes a plain ssh login |
-| `sudoers/*` | → `/etc/sudoers.d/`, mode 0440; NOPASSWD rules for `set-backlight`, `bgclamp`, `eth-toggle`, `wifi-reset`. **These name the user `armtix`** — rewrite for another username, and check each with `visudo -cf` before installing |
+| `networkmanager/98-logging.conf` | → `/usr/lib/NetworkManager/conf.d/`; narrows log domains |
+| `polkit/49-nm-wheel.rules` | → `/usr/share/polkit-1/rules.d/`; wheel gets NetworkManager control with no password prompt, so the network menu still works when the session has lost its elogind registration. Trade-off: that includes a plain ssh login |
+| `sudoers/*` | → `/etc/sudoers.d/`, mode 0440; NOPASSWD rules for the `wheel` group on `set-backlight`, `bgclamp`, `eth-toggle`, `wifi-reset`. `package()` runs `visudo -cf` on each and refuses to build a broken one |
 | `keyd/default.conf` | Moonlight shortcut chords (hold A + letter) |
 | `xorg/10-noblank.conf` | Prevents X blanking the panel |
 | `xorg/20-rotate.conf` | Panel is physically mounted rotated |

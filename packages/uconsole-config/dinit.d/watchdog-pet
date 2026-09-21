@@ -1,4 +1,4 @@
 type    = process
-command = /usr/local/bin/watchdog-pet
+command = /usr/bin/watchdog-pet
 restart = true
 smooth-recovery = true

@@ -23,7 +23,7 @@
 DEV=${WDOG_DEV:-wlan0}
 LOG=${WDOG_LOG:-/var/log/wifi-watchdog.log}
 RUN=${WDOG_RUN:-/run/wifi-watchdog}
-RESET=${WDOG_RESET:-/usr/local/bin/wifi-reset}
+RESET=${WDOG_RESET:-/usr/bin/wifi-reset}
 MUTE_SECS=${WDOG_MUTE:-180}
 FAST_SECS=${WDOG_FAST:-30}
 PROBE_WAIT=20

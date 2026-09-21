@@ -1,5 +1,5 @@
 #!/bin/sh
-/usr/local/bin/uconsole-cpu-tune.sh 2>/dev/null || true
+/usr/bin/uconsole-cpu-tune.sh 2>/dev/null || true
 # uConsole AC/battery power profile.
 # Triggered by udev on power_supply changes and once at boot by dinit.
 #

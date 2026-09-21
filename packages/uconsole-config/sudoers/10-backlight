@@ -1,1 +1,1 @@
-armtix ALL=(ALL) NOPASSWD: /usr/local/bin/set-backlight
+%wheel ALL=(ALL) NOPASSWD: /usr/bin/set-backlight

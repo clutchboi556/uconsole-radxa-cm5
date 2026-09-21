@@ -1,5 +1,5 @@
 type            = process
-command         = /usr/local/bin/wifi-blackbox.sh
+command         = /usr/bin/wifi-blackbox.sh
 restart         = true
 smooth-recovery = true
 depends-on      = NetworkManager

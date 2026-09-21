@@ -1,5 +1,5 @@
 type            = process
-command         = /usr/local/bin/wifi-watchdog.sh
+command         = /usr/bin/wifi-watchdog.sh
 restart         = true
 smooth-recovery = true
 depends-on      = NetworkManager

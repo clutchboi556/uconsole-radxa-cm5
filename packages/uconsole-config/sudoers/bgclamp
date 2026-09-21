@@ -1,1 +1,1 @@
-armtix ALL=(root) NOPASSWD: /usr/local/bin/bgclamp
+%wheel ALL=(root) NOPASSWD: /usr/bin/bgclamp

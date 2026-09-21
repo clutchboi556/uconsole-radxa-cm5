@@ -1,2 +1,2 @@
 type            = scripted
-command         = /usr/local/bin/uconsole-power-profile.sh
+command         = /usr/bin/uconsole-power-profile.sh

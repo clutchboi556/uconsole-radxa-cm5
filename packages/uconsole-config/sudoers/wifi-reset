@@ -1,1 +1,1 @@
-armtix ALL=(root) NOPASSWD: /usr/local/bin/wifi-reset
+%wheel ALL=(root) NOPASSWD: /usr/bin/wifi-reset

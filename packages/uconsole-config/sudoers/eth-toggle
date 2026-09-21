@@ -1,1 +1,1 @@
-armtix ALL=(root) NOPASSWD: /usr/local/bin/eth-toggle
+%wheel ALL=(root) NOPASSWD: /usr/bin/eth-toggle
