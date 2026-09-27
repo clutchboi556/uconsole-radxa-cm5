@@ -1,0 +1,45 @@
+#!/bin/bash
+# uconsole-kernel-stage -- package a built kernel tree for uconsole-kernel-deploy.
+#
+#   usage: uconsole-kernel-stage TREE OUTDIR [gpu_inject.ko]
+#      ex: uconsole-kernel-stage ~/linux-7.2.8 ~/out ~/uconsole-gpu-accel/gpu_inject.ko
+#
+# Produces OUTDIR/deploy-TAG.tar.gz (+ .sha256) holding
+#   Image.TAG, rk3588s-radxa-cm5-uconsole-TAG.dtb, usr/lib/modules/KVER/
+# The module tree is staged under usr/lib on purpose: /usr/lib is a real
+# directory on the device, /lib is a symlink, and extracting a lib/ member over
+# that symlink destroys it (see the header of uconsole-kernel-deploy).
+set -euo pipefail
+export ARCH=arm64 CROSS_COMPILE=${CROSS_COMPILE:-aarch64-linux-gnu-}
+[ $# -ge 2 ] || { echo "usage: $0 TREE OUTDIR [gpu_inject.ko]" >&2; exit 2; }
+TREE=$(readlink -f "$1"); OUT=$(readlink -f "$2"); GPU_KO=${3:-}
+# LOCALVERSION= on every make: a git tree with commits past the tag gets a "+"
+# otherwise, and modules_install would write a KVER+ tree the Image doesn't match.
+KMAKE=(make -C "$TREE" LOCALVERSION=)
+KVER=$("${KMAKE[@]}" -s kernelrelease)
+case "$KVER" in *-ARCH-uc) ;; *) echo "kernelrelease '$KVER' is not *-ARCH-uc (wrong config?)" >&2; exit 1 ;; esac
+VER=${KVER%-ARCH-uc}; TAG=${VER//./}
+[ -s "$TREE/arch/arm64/boot/Image" ] || { echo "no Image in $TREE" >&2; exit 1; }
+# grep the binary directly: `strings | grep -q` under pipefail fails on a match.
+grep -aq "Linux version $KVER " "$TREE/arch/arm64/boot/Image" || { echo "Image does not carry $KVER" >&2; exit 1; }
+
+STAGE=$(mktemp -d "${TMPDIR:-/tmp}/uc-stage-$TAG.XXXXXX"); trap 'rm -rf "$STAGE"' EXIT
+"${KMAKE[@]}" -s INSTALL_MOD_PATH="$STAGE/usr" INSTALL_MOD_STRIP=1 modules_install
+M=$STAGE/usr/lib/modules/$KVER
+[ -d "$M" ] || { echo "modules not at usr/lib/modules/$KVER" >&2; exit 1; }
+rm -f "$M/build" "$M/source"            # point at build-host paths
+if [ -n "$GPU_KO" ]; then
+    VM=$(modinfo -F vermagic "$GPU_KO")
+    case "$VM" in "$KVER "*) ;; *) echo "gpu_inject vermagic '$VM' != $KVER" >&2; exit 1 ;; esac
+    install -Dm644 "$GPU_KO" "$M/extra/gpu_inject.ko"
+    ${CROSS_COMPILE}strip --strip-debug "$M/extra/gpu_inject.ko"
+else
+    echo "WARNING: no gpu_inject.ko given -- rebuild uconsole-gpu-accel against $KVER" >&2
+fi
+cp "$TREE/arch/arm64/boot/Image" "$STAGE/Image.$TAG"
+cp "$TREE/arch/arm64/boot/dts/rockchip/rk3588s-radxa-cm5-uconsole.dtb" "$STAGE/rk3588s-radxa-cm5-uconsole-$TAG.dtb"
+
+mkdir -p "$OUT"
+( cd "$STAGE" && tar --owner=0 --group=0 -czf "$OUT/deploy-$TAG.tar.gz" usr "Image.$TAG" "rk3588s-radxa-cm5-uconsole-$TAG.dtb" )
+( cd "$OUT" && sha256sum "deploy-$TAG.tar.gz" > "deploy-$TAG.tar.gz.sha256" )
+echo "kver=$KVER modules=$(find "$M" -name '*.ko' | wc -l) -> $OUT/deploy-$TAG.tar.gz ($(du -h "$OUT/deploy-$TAG.tar.gz" | cut -f1))"

@@ -1,0 +1,121 @@
+#!/bin/bash
+# uconsole-kernel-deploy -- install a staged kernel tarball on a RUNNING uConsole
+# as a NEW boot entry, without touching the entry you booted from.
+#
+#   usage: uconsole-kernel-deploy [--root DIR] [--prev LABEL] [--no-default] VER TARBALL
+#      ex: echo <pw> | sudo -S uconsole-kernel-deploy 7.2.8 /tmp/deploy-728.tar.gz
+#
+# VER      kernel version, e.g. 7.2.8  ->  KVER 7.2.8-ARCH-uc, TAG 728, LABEL uconsole728
+# TARBALL  made by uconsole-kernel-stage: Image.TAG, rk3588s-radxa-cm5-uconsole-TAG.dtb
+#          and the module tree as usr/lib/modules/KVER/ (older tarballs: lib/modules/KVER/)
+# --prev   boot entry whose APPEND line is cloned (default: the current DEFAULT)
+# --no-default   add the entry but leave DEFAULT alone
+# --root   operate on a mounted or fake root instead of / (rescue SD, or a dry run)
+#
+# It does NOT reboot. Roll back = set DEFAULT back to the previous label and reboot.
+# There is no boot menu on this hardware: DEFAULT is the only selector.
+#
+# ---------------------------------------------------------------------------
+# WHY THIS SCRIPT EXISTS -- read before "simplifying" it.
+#
+# On 2026-09-27 a one-line install script did   tar -C / -xzf deploy.tar.gz lib
+# On Arch/Artix /lib is a SYMLINK to usr/lib. GNU tar, extracting a directory
+# member over an existing symlink-to-directory, DELETES THE SYMLINK and creates a
+# real directory. /lib then held only the new modules; the dynamic loader every
+# binary needs, /lib/ld-linux-aarch64.so.1, was gone. Every new exec on the
+# device failed ("cannot execute: required file not found"): no ssh, no sudo,
+# no yay, no workspace switching, and a reboot would have panicked on every
+# boot entry. Same trap for bin/, sbin/ and lib64/.
+#
+# Rules this script follows, and any replacement must too:
+#   1. NEVER extract an archive into /. Unpack to a temp dir, then cp -a.
+#   2. Refuse to run unless /lib is a symlink, and re-check after copying.
+#   3. Copy the module tree under /usr/lib/modules, never /lib/modules.
+#   4. Keep the running kernel's Image, DTB and modules untouched.
+#   5. Test any change to this script with --root on a scratch tree first.
+# Recovery if it ever happens again, from ANY still-open shell on the device
+# (bash builtins load without the loader):
+#   enable -f /usr/lib/bash/ln ln
+#   ln -s /usr/lib/ld-linux-aarch64.so.1 /lib/ld-linux-aarch64.so.1   # exec works again
+#   sudo bash -c 'enable -f /usr/lib/bash/rmdir rmdir; enable -f /usr/lib/bash/ln ln; \
+#     enable -f /usr/lib/bash/unlink unlink; mv /lib/modules/* /usr/lib/modules/; \
+#     rmdir /lib/modules && unlink /lib/ld-linux-aarch64.so.1 && rmdir /lib && ln -s usr/lib /lib'
+# (do the unlink LAST: once the loader link is gone only builtins run).
+# ---------------------------------------------------------------------------
+set -euo pipefail
+
+R=""; PREV=""; SETDEFAULT=1
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --root) R=${2%/}; shift 2 ;;
+        --prev) PREV=$2; shift 2 ;;
+        --no-default) SETDEFAULT=0; shift ;;
+        -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+        --*) echo "unknown option $1" >&2; exit 2 ;;
+        *) break ;;
+    esac
+done
+[ $# -eq 2 ] || { echo "usage: $0 [--root DIR] [--prev LABEL] [--no-default] VER TARBALL" >&2; exit 2; }
+VER=$1; TB=$(readlink -f "$2")
+KVER=$VER-ARCH-uc; TAG=${VER//./}; LABEL=uconsole$TAG
+IMG=Image.$TAG; DTB=rk3588s-radxa-cm5-uconsole-$TAG.dtb
+EX=$R/boot/extlinux/extlinux.conf
+MODROOT=$R/usr/lib/modules
+BK=$R/var/backups/uconsole
+
+die() { echo "ERROR: $*" >&2; exit 1; }
+[ -n "$R" ] || [ "$(id -u)" = 0 ] || die "run as root (or use --root DIR for a dry run)"
+[ -f "$TB" ] || die "no tarball at $TB"
+if [ -f "$TB.sha256" ]; then
+    ( cd "$(dirname "$TB")" && sha256sum -c --quiet "$(basename "$TB").sha256" ) || die "checksum FAILED for $TB"
+fi
+[ -f "$EX" ] || die "no $EX"
+[ -L "$R/lib" ] || die "$R/lib is not a symlink -- this is not a merged-usr root; refusing"
+for l in bin sbin; do [ -L "$R/$l" ] || die "$R/$l is not a symlink; refusing"; done
+[ -d "$MODROOT" ] || die "no $MODROOT"
+[ -n "$PREV" ] || PREV=$(awk '/^DEFAULT /{print $2; exit}' "$EX")
+[ -n "$PREV" ] || die "no DEFAULT in $EX and no --prev given"
+grep -q "^LABEL $PREV\$" "$EX" || die "no 'LABEL $PREV' entry in $EX to clone"
+grep -q "^LABEL $LABEL\$" "$EX" && die "$LABEL already present in $EX (edit DEFAULT by hand)"
+[ -e "$R/boot/$IMG" ] && die "$R/boot/$IMG already exists"
+[ -e "$MODROOT/$KVER" ] && die "$MODROOT/$KVER already exists -- remove it first if you mean to replace it"
+
+# --- unpack to a temp dir; NEVER into / (see header) ---
+T=$(mktemp -d "${TMPDIR:-/tmp}/uc-deploy-$TAG.XXXXXX")
+trap 'rm -rf "$T"' EXIT
+tar -C "$T" -xzf "$TB"
+SRC=""
+for c in "$T/usr/lib/modules/$KVER" "$T/lib/modules/$KVER"; do [ -d "$c" ] && { SRC=$c; break; }; done
+[ -n "$SRC" ] || die "tarball has no usr/lib/modules/$KVER (or lib/modules/$KVER)"
+[ -f "$T/$IMG" ] || die "tarball has no $IMG"
+[ -f "$T/$DTB" ] || die "tarball has no $DTB"
+grep -aq "Linux version $KVER " "$T/$IMG" || die "$IMG does not carry 'Linux version $KVER'"
+if [ -f "$SRC/extra/gpu_inject.ko" ]; then
+    VM=$(modinfo -F vermagic "$SRC/extra/gpu_inject.ko")
+    case "$VM" in "$KVER "*) ;; *) die "gpu_inject.ko vermagic '$VM' != $KVER" ;; esac
+else
+    echo "WARNING: no extra/gpu_inject.ko in the tarball -- GPU accel will be missing on CM5 Lite" >&2
+fi
+need=$(( $(du -sk "$T/$IMG" "$T/$DTB" | awk '{s+=$1} END{print s}') + 4096 ))
+avail=$(df --output=avail -k "$R/boot" | tail -1)
+[ "$avail" -gt "$need" ] || die "$R/boot has ${avail}K free, need ${need}K (prune an old entry first)"
+
+# --- install ---
+mkdir -p "$BK"; cp -a "$EX" "$BK/extlinux.conf.bak-pre$TAG"
+cp -a "$SRC" "$MODROOT/$KVER"
+if [ "$(id -u)" = 0 ]; then chown -R 0:0 "$MODROOT/$KVER"; fi   # tarball carries the build host's uid
+[ -L "$R/lib" ] || die "/lib symlink is GONE after the copy -- STOP, do NOT reboot; see header"
+depmod -b "${R:-/}" "$KVER"
+cp "$T/$IMG" "$T/$DTB" "$R/boot/"
+sync
+APPEND=$(awk -v l="LABEL $PREV" '$0==l{f=1} f&&/^ *APPEND /{print;exit}' "$EX")
+[ -n "$APPEND" ] || die "no APPEND under LABEL $PREV"
+printf '\nLABEL %s\n    MENU LABEL uConsole Linux %s (stable)\n    LINUX /%s\n    FDT /%s\n%s\n' \
+    "$LABEL" "$KVER" "$IMG" "$DTB" "$APPEND" >> "$EX"
+[ "$SETDEFAULT" = 1 ] && sed -i "s/^DEFAULT .*/DEFAULT $LABEL/" "$EX"
+sync
+
+echo "--- $EX:"; grep -n "^DEFAULT\|^LABEL" "$EX"
+echo "$(find "$MODROOT/$KVER" -name '*.ko' | wc -l) modules in $MODROOT/$KVER; $(ls -ld "$R/lib" | awk '{print $NF" <- "$(NF-2)}')"
+df -h "$R/boot" | tail -1
+echo "Installed $LABEL. Reboot when ready. Rollback: DEFAULT $PREV (backup: $BK/extlinux.conf.bak-pre$TAG)."

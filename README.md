@@ -243,6 +243,68 @@ back and reboot.
 Remember to rebuild `uconsole-gpu-accel` against the new kernel, or GPU acceleration
 silently disappears on CM5 Lite boards.
 
+## Deploying a built kernel to a running device
+
+Use the two scripts in `installer/`; do not improvise a `tar` line, see below.
+
+```sh
+# on the build host, after `make Image dtbs modules` and a gpu-accel rebuild
+installer/uconsole-kernel-stage ~/linux-7.2.8 ~/out packages/uconsole-gpu-accel/gpu_inject.ko
+scp ~/out/deploy-728.tar.gz* armtix@uconsole:/tmp/
+# on the device
+sudo installer/uconsole-kernel-deploy 7.2.8 /tmp/deploy-728.tar.gz
+```
+
+`uconsole-kernel-stage` packages `Image.TAG`, the DTB and the module tree as
+`usr/lib/modules/KVER/`. `uconsole-kernel-deploy` verifies the checksum, unpacks to a
+temp directory, copies the modules under `/usr/lib/modules`, runs `depmod`, checks the
+`gpu_inject.ko` vermagic, copies the boot files, clones the current entry's `APPEND`
+line into a new `LABEL uconsoleTAG`, and flips `DEFAULT` to it (`--no-default` to skip
+that). It never reboots, never touches the entry you booted from, and backs up
+`extlinux.conf` to `/var/backups/uconsole/`. `--root DIR` runs it against a mounted or
+scratch root, which is how to dry-run a change to the script and how to use it from a
+rescue SD.
+
+### Never extract an archive into `/` on this system
+
+This is the one rule the deploy script exists to enforce. Arch and Artix use a merged
+`/usr`: `/lib`, `/bin` and `/sbin` are symlinks into `/usr`. GNU tar, when it extracts a
+directory member such as `lib/` over an existing symlink-to-directory, **deletes the
+symlink and creates a real directory**. On 2026-09-27 a hand-written
+`tar -C / -xzf deploy.tar.gz lib` did exactly that on the uConsole. The new `/lib` held
+only the fresh modules, and the dynamic loader every binary is linked against,
+`/lib/ld-linux-aarch64.so.1`, was gone. Every new process failed with
+`cannot execute: required file not found`: no `sudo`, no `ssh`, no `yay`, no workspace
+switching, and a reboot would have panicked on every boot entry because `init` could
+not start anything either. Processes already running kept running, which is the only
+reason it was recoverable.
+
+The recovery, from any shell that is still open on the device. Bash loadable builtins
+are opened with `dlopen`, which does not need the loader path, so they work when
+nothing else does:
+
+```sh
+enable -f /usr/lib/bash/ln ln
+ln -s /usr/lib/ld-linux-aarch64.so.1 /lib/ld-linux-aarch64.so.1   # exec works again
+sudo bash -c 'enable -f /usr/lib/bash/rmdir rmdir; enable -f /usr/lib/bash/ln ln; \
+  enable -f /usr/lib/bash/unlink unlink; mv /lib/modules/* /usr/lib/modules/; \
+  rmdir /lib/modules && unlink /lib/ld-linux-aarch64.so.1 && rmdir /lib && ln -s usr/lib /lib; \
+  ls -ld /lib'
+```
+
+The `unlink` must come last, inside a chain that uses only builtins: the moment the
+loader link is gone, only builtins run in that shell. `ls -ld /lib` must print
+`lib -> usr/lib`. With no open shell the same fix is done from a rescue SD with the NVMe
+root mounted. Rules for anyone touching deploy tooling:
+
+1. Unpack to a temp directory and `cp -a` from there. If `tar` must ever extract over
+   `/`, it gets `--keep-directory-symlink`, and the script checks `[ -L /lib ]` before
+   and after.
+2. Stage module trees as `usr/lib/modules/`, so the archive is safe even when mishandled.
+3. Dry-run any change with `--root` on a scratch tree on the build host before it goes
+   near the device. The build host has the same merged-`/usr` layout and shows the
+   breakage in seconds.
+
 ## Credit
 
 Panel, backlight, and PMIC work is ported from the ClockworkPi / Radxa BSP to mainline
