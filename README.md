@@ -13,7 +13,7 @@ repo alone.
 
 | | |
 |---|---|
-| Kernel base | 7.2.6 (`CONFIG_LOCALVERSION="-ARCH-uc"` → `7.2.6-ARCH-uc`) |
+| Kernel base | 7.2.8 (`CONFIG_LOCALVERSION="-ARCH-uc"` → `7.2.8-ARCH-uc`) |
 | Userland | ARMtix / Arch Linux ARM aarch64, dinit |
 | Working | display, WiFi, Bluetooth, battery + charge LED, ethernet, NVMe, GPU, reboot, poweroff |
 
@@ -105,8 +105,8 @@ Note that **no GPU driver is patched**. `panthor` is unmodified upstream; see
 Cross-compiling on an x86_64 host is the tested path.
 
 ```sh
-curl -O https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.2.6.tar.xz
-tar -xf linux-7.2.6.tar.xz && cd linux-7.2.6
+curl -O https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.2.8.tar.xz
+tar -xf linux-7.2.8.tar.xz && cd linux-7.2.8
 git apply ../packages/linux-uconsole/patches/*.patch
 cp ../packages/linux-uconsole/config .config
 export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
@@ -233,6 +233,31 @@ the RK3588 DisplayPort node.
 > (Panfrost)` via `eglinfo` with `gpu_inject` at vermagic `7.2.6-ARCH-uc`, WiFi on 5 GHz
 > (`country US: DFS-FCC`), battery charging, patch 0009 active. The series applied with
 > `git apply` to the `v7.2.6` tag reproduced the built tree exactly.
+
+### 7.2.6 → 7.2.8: 0005 rebased again, because 7.2.7 backported the 7.3 SMMU refactor
+
+`git apply` failed hard on 0005 against 7.2.7 and 7.2.8. Upstream commit `111aa3934be7`
+("iommu/arm-smmu-v3: Disable implementations during devm teardown", in 7.2.7) moved the
+`impl_ops->device_disable()` call that 7.2.1 had put inside `arm_smmu_device_shutdown()`
+out into `arm_smmu_disable_action()`, a devm action that runs on unbind/remove rather
+than on shutdown. The shutdown function is back to its pre-7.2.1 shape, a direct call to
+`arm_smmu_device_disable()`, which is still the unclocked MMIO poll that hangs this board.
+0005 now removes exactly that; emptying the function stays correct and sufficient. Its
+diff is now identical to the one carried against 7.3-rc.
+
+The other series files were read rather than trusted to the apply check: `btusb.c` gains
+NXP IW610 handling and runtime-PM leak fixes above 0009's anchor, and 0009's two hunks
+still land right after `usb_find_common_endpoints()` and before the `BTUSB_AMP` check.
+No `arch/arm64/boot/dts/rockchip` file changed between 7.2.6 and 7.2.8, so the DTB is
+unchanged. `make olddefconfig` moves nothing but host-toolchain stamps.
+
+> **Booted and verified on hardware 2026-09-27.** `7.2.8-ARCH-uc` came up on the first
+> reboot from 7.2.6: `Mali-G610 MC4 (Panfrost)` via `eglinfo` with `gpu_inject` loaded,
+> WiFi on 5300 MHz under `country US: DFS-FCC`, battery charging, patch 0009 active
+> (`mediatek: ACL TX endpoint 0x01 -> 0x02`), NVMe root, and the DTB byte-identical to
+> 7.2.6's as predicted. Only the two known `gic_populate_ppi_partitions` warnings
+> (6-core RK3582 on the 8-core GIC description) in dmesg. This was also the first
+> deploy done with `installer/uconsole-kernel-deploy` rather than an ad-hoc script.
 
 Build to a **second** boot entry and keep the known-good kernel's `Image`, DTB and
 `/lib/modules` tree untouched. **Switch by editing `DEFAULT` in `extlinux.conf`, not

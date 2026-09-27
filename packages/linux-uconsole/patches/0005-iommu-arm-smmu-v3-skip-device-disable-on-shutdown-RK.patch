@@ -14,23 +14,30 @@ is safe here.
 
 Rebased onto 7.2.2: 7.2.1 added an impl_ops->device_disable() call inside this
 function, which broke the old context outright (a hard patch failure, not fuzz).
-It is skipped along with the rest of the teardown -- impl_ops is Tegra241 CMDQV
-only and is never populated on RK3588, so it was a no-op on this SoC anyway.
+It was skipped along with the rest of the teardown -- impl_ops is Tegra241
+CMDQV only and is never populated on RK3588, so it was a no-op on this SoC.
+
+Rebased onto 7.2.8: 7.2.7 backported the 7.3 refactor (111aa3934be7
+"iommu/arm-smmu-v3: Disable implementations during devm teardown"), which
+moved that impl_ops->device_disable() call out into arm_smmu_disable_action().
+That runs on unbind/remove via devm_add_action_or_reset(), not on shutdown.
+arm_smmu_device_shutdown() is back to calling arm_smmu_device_disable()
+directly, so emptying it remains both correct and sufficient -- that direct
+call is the unclocked MMIO poll that hangs us.
 ---
- drivers/iommu/arm/arm-smmu-v3/arm-smmu-v3.c | 17 ++++++++++++-----
- 1 file changed, 12 insertions(+), 5 deletions(-)
+ drivers/iommu/arm/arm-smmu-v3/arm-smmu-v3.c | 11 ++++++++---
+ 1 file changed, 8 insertions(+), 3 deletions(-)
 
 diff --git a/drivers/iommu/arm/arm-smmu-v3/arm-smmu-v3.c b/drivers/iommu/arm/arm-smmu-v3/arm-smmu-v3.c
+index b52dae11fbbe..44fc25785841 100644
 --- a/drivers/iommu/arm/arm-smmu-v3/arm-smmu-v3.c
 +++ b/drivers/iommu/arm/arm-smmu-v3/arm-smmu-v3.c
-@@ -5521,11 +5521,18 @@ static void arm_smmu_device_remove(struct platform_device *pdev)
+@@ -5555,9 +5555,14 @@ static void arm_smmu_device_remove(struct platform_device *pdev)
  
  static void arm_smmu_device_shutdown(struct platform_device *pdev)
  {
 -	struct arm_smmu_device *smmu = platform_get_drvdata(pdev);
 -
--	if (smmu->impl_ops && smmu->impl_ops->device_disable)
--		smmu->impl_ops->device_disable(smmu);
 -	arm_smmu_device_disable(smmu);
 +	/*
 +	 * ClockworkPi uConsole (Radxa CM5 / RK3588): the Rockchip clock
@@ -39,10 +46,6 @@ diff --git a/drivers/iommu/arm/arm-smmu-v3/arm-smmu-v3.c b/drivers/iommu/arm/arm
 +	 * polls SMMU MMIO registers, and the unclocked read never returns -->
 +	 * reboot/poweroff hang forever. The SMMU is fully reset by the SoC on the
 +	 * next boot, so skipping the disable teardown here is safe.
-+	 *
-+	 * The impl_ops->device_disable() call 7.2.1 added here is skipped for the
-+	 * same reason. It is Tegra241 CMDQV only -- impl_ops is never populated on
-+	 * RK3588 -- so dropping it changes nothing on this SoC either way.
 +	 */
  }
  
