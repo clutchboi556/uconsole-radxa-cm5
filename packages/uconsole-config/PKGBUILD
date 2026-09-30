@@ -10,7 +10,7 @@
 
 pkgname=uconsole-config
 pkgver=2026.09.29
-pkgrel=1
+pkgrel=2
 pkgdesc="uConsole (Radxa CM5) system bring-up: dinit services, power, panel, Bluetooth and WiFi recovery"
 arch=('aarch64')
 url="https://github.com/clutchboi556/uconsole-radxa-cm5"
@@ -25,6 +25,9 @@ optdepends=(
   'libnotify: desktop notifications from wifi-reset / wifi-watchdog'
   'libxss: xssidle / backlight-idle.sh (X11 session only)'
   'tailscale: accept-routes switching by network (NetworkManager dispatcher)'
+  'hostapd: uc-repeater (single-radio WiFi repeater)'
+  'dnsmasq: uc-repeater (DHCP/DNS for repeater clients)'
+  'nftables: uc-repeater (NAT for repeater clients)'
 )
 # The stock networkmanager-dinit runs NetworkManager with no log file, and its
 # only backend is syslog -- which this board does not have. Owning the service
@@ -37,9 +40,9 @@ options=('!strip' '!debug')
 
 _etc_dinit=(bluetoothd bluetooth-mt7961 clock-step eth-restore gpu-accel
   kbd-backlight-follow keyd NetworkManager network-online panel-autorecover
-  root-ro uconsole-power watchdog-pet wifi-blackbox wifi-regdom wifi-watchdog
-  zram-swap)
-_sudoers=(10-backlight bgclamp eth-toggle wifi-reset)
+  root-ro uc-repeater-restore uconsole-power watchdog-pet wifi-blackbox
+  wifi-regdom wifi-watchdog zram-swap)
+_sudoers=(10-backlight bgclamp eth-toggle uc-repeater wifi-reset)
 
 backup=(
   "${_etc_dinit[@]/#/etc/dinit.d/}"

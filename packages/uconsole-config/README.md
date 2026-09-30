@@ -38,9 +38,9 @@ rules by path, so an old path just asks for a password.
 
 ## Services
 
-A dinit service is enabled by a symlink in `/etc/dinit.d/boot.d/`. Eleven of these
+A dinit service is enabled by a symlink in `/etc/dinit.d/boot.d/`. Twelve of these
 are boot-enabled on the reference device, and the package's first install enables
-the same eleven. `gpu-accel` is also enabled there, but its guard ships with
+the same twelve. `gpu-accel` is also enabled there, but its guard ships with
 `uconsole-gpu-accel`. The rest are on-demand.
 
 | Service | Purpose |
@@ -61,6 +61,7 @@ the same eleven. `gpu-accel` is also enabled there, but its guard ships with
 | `wifi-regdom` | Pins the regulatory domain to US before NetworkManager starts |
 | `wifi-blackbox` | Passive WiFi recorder → `/var/log/wifi-blackbox.log` |
 | `wifi-watchdog` | Resets the MT7961 when it goes mute (see below) |
+| `uc-repeater-restore` | Puts the repeater back to its saved on/off state at boot (see below). Enabled only if `hostapd` and `dnsmasq` are installed |
 | `NetworkManager` | **Replaces** `networkmanager-dinit`'s file to add a log file — see below |
 
 ### Two services encode hard-won failure modes
@@ -100,6 +101,7 @@ this failing means no package management.
 | `wifi-reset` | Re-initialises the MT7961 without a reboot. Invoked via NOPASSWD sudo |
 | `wifi-watchdog.sh` | Detects a mute radio and calls `wifi-reset` |
 | `wifi-blackbox.sh` | Logs NM state, `iw` events and the autoconnect trap state |
+| `uc-repeater` | Single-radio WiFi repeater (`up`/`down`/`toggle`/`status`). Invoked via NOPASSWD sudo |
 
 > **`backlight-idle.sh` must never be "improved" into using DPMS.** The CWU50 panel
 > wedges if the DSI link is slept and woken. Turning the backlight off looks the
@@ -164,6 +166,37 @@ whose upgrades silently put the original back. So this package
 in `backup=`. `networkmanager-dinit` contains nothing else.
 `networkmanager/98-logging.conf` narrows the log domains so the file stays readable.
 
+### The repeater (`uc-repeater`)
+
+`uc-repeater up` adds an AP interface next to `wlan0` on the same MT7961 and
+NATs its clients (`hostapd` + `dnsmasq` + `nftables`, all optdepends). The
+mt7921 allows STA + AP on **one channel only**, and it cannot run an AP on a
+DFS channel, so while the repeater is up the uplink is pinned (default 2.4 GHz
+ch 11) through a second profile, `home-pinned`. The names are `CON_NORMAL`
+and `CON_REPEATER` at the top of the script. The AP's SSID, PSK and pin go in
+`/etc/uc-repeater.conf` (root, 0600, not shipped). `up` refuses to start while
+the PSK is still the built-in placeholder. Everything, including hostapd and
+dnsmasq output, is logged to `/var/log/uc-repeater.log`.
+
+- **The pinned profile exists only while the repeater is up.** `up` clones it
+  from the normal profile as an in-memory (`--temporary`) connection, and
+  `down` and the boot-time `restore` delete it. It used to be a permanent saved
+  profile. Because it has the same SSID, the omarchy network panel showed the
+  two as one entry and clicking it activated the *pinned* one: a 2.4 GHz AP at
+  -79 dBm instead of the 5 GHz one a foot away (2026-09-29). Its
+  `autoconnect=no` did not help, because clicking it is a manual activation.
+- `down` confirms the normal uplink has actually reconnected. If it has not,
+  `down` exits 4, logs `THE UPLINK IS STILL DOWN` and shows a desktop
+  notification.
+- `arm_client` clears the device-level autoconnect block that
+  `nmcli dev disconnect` leaves behind. Neither the WiFi switch nor an rfkill
+  toggle clears it.
+- A `flock` stops a second button press from starting a competing bring-up.
+  `hostapd` is started with that fd closed, or it would hold the lock for as
+  long as the repeater runs.
+- `up --deadman SECS` turns the repeater back off after SECS unless
+  `uc-repeater confirm` runs first.
+
 ⚠ `wifi-blackbox.sh` and `wifi-watchdog.sh` clear their trap before `kill 0`. The
 old `trap 'kill 0' EXIT INT TERM` makes bash 5.3 re-enter its own handler, and
 it segfaulted on every stop on this board.
@@ -202,7 +235,7 @@ retries for about a minute while `tailscaled` starts.
 | `networkmanager/dispatcher.d/90-tailscale-accept-routes` | → `/usr/lib/NetworkManager/dispatcher.d/`; Tailscale accept-routes on/off by network — see above |
 | `default/tailscale-accept-routes` | → `/etc/default/`, in `backup=`; the home LAN's gateway IP and MAC for the script above |
 | `polkit/49-nm-wheel.rules` | → `/usr/share/polkit-1/rules.d/`; wheel gets NetworkManager control with no password prompt, so the network menu still works when the session has lost its elogind registration. Trade-off: that includes a plain ssh login |
-| `sudoers/*` | → `/etc/sudoers.d/`, mode 0440; NOPASSWD rules for the `wheel` group on `set-backlight`, `bgclamp`, `eth-toggle`, `wifi-reset`. `package()` runs `visudo -cf` on each and refuses to build a broken one |
+| `sudoers/*` | → `/etc/sudoers.d/`, mode 0440; NOPASSWD rules for the `wheel` group on `set-backlight`, `bgclamp`, `eth-toggle`, `wifi-reset`, `uc-repeater`. `package()` runs `visudo -cf` on each and refuses to build a broken one |
 | `keyd/default.conf` | Moonlight shortcut chords (hold A + letter) |
 | `xorg/10-noblank.conf` | Prevents X blanking the panel |
 | `xorg/20-rotate.conf` | Panel is physically mounted rotated |

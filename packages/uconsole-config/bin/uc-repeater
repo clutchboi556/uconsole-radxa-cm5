@@ -1,0 +1,409 @@
+#!/bin/bash
+# uc-repeater -- single-radio WiFi repeater on the MT7961 (STA + AP on one phy).
+#
+# The mt7921 combination line allows  #{managed} + #{AP} <= 3, #channels <= 1,
+# so the AP vif MUST live on the STA's channel, and that channel must be
+# non-DFS (this driver advertises no radar-detect widths -> no AP on ch 52-140).
+# We therefore pin the uplink to 2.4 GHz ch 11 while the repeater is up, and
+# put it back on the free-roaming profile on the way down.
+
+set -u
+
+STA_IF=wlan0
+AP_IF=ap0
+PHY=phy0
+AP_MAC=02:00:00:00:00:01          # wlan0's MAC with the locally-administered bit set
+AP_NET=192.168.99
+AP_ADDR=$AP_NET.1
+CON_REPEATER=home-pinned
+CON_NORMAL=home
+RUN=/run/uc-repeater
+STATE=/var/lib/uc-repeater/state
+CONF=/etc/uc-repeater.conf
+LOG=/var/log/uc-repeater.log
+
+SSID=uconsole-rp
+PSK=changeme12
+PIN_BAND=bg          # bg = 2.4 GHz, a = 5 GHz
+PIN_CHAN=11          # must be NON-DFS: 1-11, 36-48, or 149-165
+[ -r "$CONF" ] && . "$CONF"
+
+# Everything lands in $LOG, whoever ran us: interactively, from the waybar
+# button, or from the uc-repeater-restore dinit service. hostapd (-f) and
+# dnsmasq (log-facility) already write there, so the file is the whole story.
+say() {
+	local m
+	m="$(date '+%H:%M:%S') $*"
+	printf '%s\n' "$m"
+	printf '%s\n' "$m" >> "$LOG" 2>/dev/null || :
+}
+# say() only reaches $LOG, and nobody reads a logfile while they are walking
+# around wondering why the wifi just died. Failures get a desktop notification
+# too. We normally run as root via sudo, so aim at the INVOKING user's session
+# bus -- root has no bus of its own and notify-send would silently do nothing.
+notify() {
+	local uid user
+	uid=${SUDO_UID:-1000}
+	user=${SUDO_USER:-$(id -nu "$uid" 2>/dev/null)}
+	[ -n "$user" ] || return 0
+	[ -S "/run/user/$uid/bus" ] || return 0
+	sudo -u "$user" env \
+		DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
+		notify-send -u critical -a Repeater -i network-wireless-offline "$1" "$2" \
+		>/dev/null 2>&1 || :
+}
+
+die() { say "ERROR: $*"; notify "Repeater failed" "$*"; exit 1; }
+
+need_root() { [ "$(id -u)" = 0 ] || die "must run as root"; }
+
+# ---------------------------------------------------------------- lock
+#
+# One radio and two NM profiles, with a bring-up that blocks for up to 45 s
+# while the uplink associates -- so the state-changing commands must never
+# overlap. is_up() cannot serialise them by itself: hostapd is not started
+# until AFTER that association wait, so a second click during the wait still
+# sees "down" and launches a rival do_up. Three of them raced on 2026-08-24
+# and left the box with no uplink at all. fd 9 holds the lock for the life of
+# the process; the kernel drops it on exit, including on a kill.
+take_lock() {
+	local wait=${1:-0}
+	mkdir -p "$RUN" 2>/dev/null
+	exec 9>"$RUN/lock" || die "cannot open $RUN/lock"
+	if [ "$wait" = 0 ]; then
+		flock -n 9 || { say "BUSY -- another uc-repeater operation is in progress; ignoring this request"; exit 3; }
+	else
+		flock -w "$wait" 9 || { say "BUSY -- gave up waiting ${wait}s for the lock"; exit 3; }
+	fi
+}
+
+# mt7921 advertises no radar-detect widths, so DFS channels can never host the AP
+hw_mode_for() {
+	case "$1" in
+		[1-9]|1[01])                 echo g ;;
+		36|40|44|48|149|153|157|161|165) echo a ;;
+		*) return 1 ;;
+	esac
+}
+
+NOSAVE=0
+save() {
+	[ "$NOSAVE" = 1 ] && return 0
+	mkdir -p "${STATE%/*}" 2>/dev/null
+	printf '%s\n' "$1" > "$STATE" 2>/dev/null
+}
+
+is_up() {
+	[ -s "$RUN/hostapd.pid" ] && [ -d "/proc/$(cat "$RUN/hostapd.pid" 2>/dev/null)" ]
+}
+
+# ------------------------------------------------------ pinned profile
+#
+# CON_REPEATER exists ONLY while the repeater is up. It used to be a permanent
+# saved profile, and since it carries the same SSID as CON_NORMAL the omarchy
+# network panel shows the two as one "home" entry -- and clicking that entry
+# activated the PINNED one (2.4 GHz ch 11, ~-79 dBm) instead of the 5 GHz AP a
+# foot away. autoconnect=no never protected against that: it was a manual
+# activation. Seen repeatedly on 2026-09-29. So now: clone it fresh from
+# CON_NORMAL on the way up (--temporary = in-memory only, so a crash or reboot
+# can't leave it on disk), delete it on the way down.
+make_pinned() {
+	drop_pinned
+	nmcli -w 20 con clone --temporary "$CON_NORMAL" "$CON_REPEATER" >/dev/null 2>&1 || return 1
+	# The clone inherits CON_NORMAL's autoconnect=yes; do_up sets the real flags.
+	nmcli -w 20 con modify "$CON_REPEATER" connection.autoconnect no >/dev/null 2>&1
+}
+drop_pinned() {
+	local u
+	# by UUID, so a duplicate name (two stale copies) can't make delete refuse
+	for u in $(nmcli -t -f UUID,NAME con show 2>/dev/null | awk -F: -v n="$CON_REPEATER" '$2==n{print $1}'); do
+		nmcli -w 20 con delete uuid "$u" >/dev/null 2>&1
+	done
+}
+
+sta_chan() { iw dev "$STA_IF" info 2>/dev/null | awk '/^\tchannel/{print $2; exit}'; }
+sta_up()   { iw dev "$STA_IF" link 2>/dev/null | grep -q '^Connected'; }
+
+# ---------------------------------------------------------------- up
+
+do_up() {
+	need_root
+	mkdir -p "$RUN"
+	is_up && die "already up (use: uc-repeater down)"
+
+	# The default below is public (it is in the repo): never beacon with it.
+	[ "$PSK" = changeme12 ] && die "set PSK= in $CONF first (the built-in one is a placeholder)"
+
+	local want_mode
+	want_mode=$(hw_mode_for "$PIN_CHAN") \
+		|| die "PIN_CHAN=$PIN_CHAN is DFS or invalid; use 1-11, 36-48, or 149-165"
+
+	say "pinning uplink to ch $PIN_CHAN (band $PIN_BAND) via $CON_REPEATER"
+	make_pinned || die "could not create $CON_REPEATER from $CON_NORMAL"
+	nmcli -w 20 con modify "$CON_REPEATER" \
+		802-11-wireless.band "$PIN_BAND" 802-11-wireless.channel "$PIN_CHAN"
+	# The pinned profile MUST be able to autoconnect while the repeater is up.
+	# It used to be autoconnect=no, and the line below ALSO switches CON_NORMAL
+	# off -- so for the whole time the repeater was up the STA had no
+	# autoconnectable profile at all. One walk out of range then left the uplink
+	# down for good: NM had nothing to retry, and the wifi toggle in the bar could
+	# not help either. Cost a reboot on 2026-08-29. do_down deletes the profile
+	# outright (drop_pinned), so a repeater-off box can never park itself on the
+	# 2.4 GHz pin (that pin costs ~20 dB vs 5 GHz -- see the repeater notes).
+	nmcli -w 20 con modify "$CON_REPEATER" \
+		connection.autoconnect yes connection.autoconnect-priority 10
+	nmcli -w 20 con modify "$CON_NORMAL" connection.autoconnect no
+	nmcli -w 20 dev set "$STA_IF" autoconnect yes >/dev/null 2>&1
+	nmcli -w 45 con up "$CON_REPEATER" >/dev/null 2>&1
+
+	local i=0
+	while ! sta_up; do
+		i=$((i+1)); [ "$i" -gt 45 ] && { do_down; die "uplink never associated"; }
+		sleep 1
+	done
+
+	local ch; ch=$(sta_chan)
+	[ -n "$ch" ] || { do_down; die "cannot read STA channel"; }
+	hw_mode_for "$ch" >/dev/null \
+		|| { do_down; die "STA landed on ch $ch (DFS) -- AP cannot beacon there"; }
+	[ "$ch" = "$PIN_CHAN" ] || say "note: STA on ch $ch, not the requested $PIN_CHAN"
+	say "uplink associated on ch $ch, $(iw dev $STA_IF link | awk '/signal/{print $2, $3}')"
+
+	say "creating AP vif $AP_IF on $PHY"
+	iw phy "$PHY" interface add "$AP_IF" type __ap addr "$AP_MAC" \
+		|| { do_down; die "could not create $AP_IF"; }
+
+	write_hostapd "$ch" 1
+	if ! start_hostapd; then
+		say "hostapd failed with 802.11n; retrying as plain 11g/20 MHz"
+		write_hostapd "$ch" 0
+		start_hostapd || { do_down; die "hostapd would not start -- see $LOG"; }
+	fi
+
+	say "addressing $AP_IF as $AP_ADDR/24"
+	ip addr flush dev "$AP_IF" 2>/dev/null
+	ip addr add "$AP_ADDR/24" dev "$AP_IF"
+	ip link set "$AP_IF" up
+
+	write_dnsmasq
+	dnsmasq -C "$RUN/dnsmasq.conf" -x "$RUN/dnsmasq.pid" \
+		|| { do_down; die "dnsmasq would not start"; }
+
+	say "enabling forwarding + NAT out $STA_IF"
+	sysctl -qw net.ipv4.ip_forward=1
+	nft delete table ip uc_repeater 2>/dev/null
+	nft add table ip uc_repeater
+	nft add chain ip uc_repeater postrouting '{ type nat hook postrouting priority srcnat; }'
+	nft add rule ip uc_repeater postrouting ip saddr "$AP_NET.0/24" oifname "$STA_IF" masquerade
+
+	save up
+	say "UP -- SSID '$SSID' on ch $ch, clients get $AP_NET.10-100 (NAT via $STA_IF)"
+}
+
+write_hostapd() {
+	local ch=$1 n=$2
+	{
+		echo "interface=$AP_IF"
+		echo "driver=nl80211"
+		echo "ssid=$SSID"
+		echo "country_code=US"
+		echo "ieee80211d=1"
+		echo "hw_mode=$(hw_mode_for "$ch")"
+		echo "channel=$ch"
+		[ "$n" = 1 ] && { echo "ieee80211n=1"; echo "wmm_enabled=1"; }
+		echo "auth_algs=1"
+		echo "wpa=2"
+		echo "wpa_passphrase=$PSK"
+		echo "wpa_key_mgmt=WPA-PSK"
+		echo "rsn_pairwise=CCMP"
+		echo "ignore_broadcast_ssid=0"
+	} > "$RUN/hostapd.conf"
+	chmod 600 "$RUN/hostapd.conf"
+}
+
+start_hostapd() {
+	# ⚠ 9>&- CLOSES THE LOCK FD FOR hostapd. Without it, `hostapd -B` daemonises
+	# holding the fd that take_lock() flocked, so the lock is never released for
+	# as long as the repeater is up -- and EVERY later toggle answers
+	# "BUSY -- another uc-repeater operation is in progress; ignoring this
+	# request". The repeater could be switched ON and then never OFF from the
+	# button. Confirmed with `fuser -v /run/uc-repeater/lock` naming hostapd,
+	# and `ls -l /proc/<hostapd>/fd/9` pointing at the lock file.
+	# do_deadman() already guards the identical hazard around its sleep; this
+	# spawn was simply missed.
+	hostapd -B -P "$RUN/hostapd.pid" -f "$LOG" "$RUN/hostapd.conf" >/dev/null 2>&1 9>&-
+	sleep 2
+	[ -s "$RUN/hostapd.pid" ] && kill -0 "$(cat "$RUN/hostapd.pid")" 2>/dev/null
+}
+
+write_dnsmasq() {
+	{
+		echo "interface=$AP_IF"
+		echo "bind-interfaces"
+		echo "except-interface=lo"
+		echo "dhcp-range=$AP_NET.10,$AP_NET.100,12h"
+		echo "dhcp-option=3,$AP_ADDR"
+		echo "dhcp-option=6,$AP_ADDR"
+		echo "log-facility=$LOG"
+	} > "$RUN/dnsmasq.conf"
+}
+
+# -------------------------------------------------------------- down
+
+# Undo EVERY autoconnect lock do_up installs -- both profile-level flags and
+# the DEVICE-level block that `nmcli dev disconnect` leaves behind. That device
+# block is the nasty one: it is not cleared by an rfkill toggle, not by
+# `nmcli con modify`, and not by the bar's wifi switch. Only an explicit
+# `con up`, a `dev set autoconnect yes`, or an NM restart clears it -- which is
+# why a failed repeater start used to mean "wifi is dead until you reboot".
+# Safe to call from any exit path, including ones where the repeater never
+# came up at all.
+arm_client() {
+	nmcli -w 20 con modify "$CON_REPEATER" \
+		connection.autoconnect no connection.autoconnect-priority -10 >/dev/null 2>&1
+	nmcli -w 20 con modify "$CON_NORMAL" connection.autoconnect yes >/dev/null 2>&1
+	nmcli -w 20 dev set "$STA_IF" autoconnect yes >/dev/null 2>&1
+}
+
+# Bring the normal client profile back and CONFIRM it associated. The old code
+# fired `nmcli con up` blind, discarded its status, and then logged "back to
+# normal client" unconditionally -- so a failed restore was indistinguishable
+# from a good one in the log. That is how a repeater start that never got off
+# the ground turned into "wifi is just dead" with nothing to show for it.
+restore_uplink() {
+	local try i
+	arm_client
+	for try in 1 2; do
+		nmcli -w 45 con up "$CON_NORMAL" >/dev/null 2>&1
+		i=0
+		while [ "$i" -lt 20 ]; do
+			if sta_up; then
+				say "uplink restored on ch $(sta_chan), $(iw dev $STA_IF link 2>/dev/null | awk '/signal/{print $2, $3}')"
+				return 0
+			fi
+			i=$((i+1)); sleep 1
+		done
+		say "uplink not back after attempt $try/2"
+		# A failed association leaves wpa_supplicant ignoring that BSS on an
+		# escalating timer, so retrying straight away only makes it worse.
+		# Drop the link cleanly first so attempt 2 starts from scratch.
+		nmcli -w 20 dev disconnect "$STA_IF" >/dev/null 2>&1
+		# ⚠ `dev disconnect` does not just disconnect: it also sets a device-level
+		# autoconnect BLOCK that outlives the command. Clear it right here or
+		# attempt 2 below -- and every later NM retry, and the bar's wifi toggle --
+		# is silently refused.
+		nmcli -w 20 dev set "$STA_IF" autoconnect yes >/dev/null 2>&1
+		sleep 3
+	done
+	return 1
+}
+
+do_down() {
+	need_root
+	say "tearing down"
+
+	for p in hostapd dnsmasq; do
+		if [ -s "$RUN/$p.pid" ]; then
+			kill "$(cat "$RUN/$p.pid")" 2>/dev/null
+			rm -f "$RUN/$p.pid"
+		fi
+	done
+
+	nft delete table ip uc_repeater 2>/dev/null
+	sysctl -qw net.ipv4.ip_forward=0
+	iw dev "$AP_IF" del 2>/dev/null
+
+	say "restoring free-roaming uplink ($CON_NORMAL)"
+	rm -f "$RUN/confirmed"
+	save down
+	if restore_uplink; then
+		drop_pinned     # after the uplink moved to CON_NORMAL, so this drops nothing
+		say "DOWN -- back to normal client"
+		return 0
+	fi
+	say "DOWN -- but THE UPLINK IS STILL DOWN: '$CON_NORMAL' would not associate"
+	say "     recover with: nmcli con up $CON_NORMAL   (a reboot also clears it)"
+	# Belt and braces: restore_uplink already re-armed, but this path is the one
+	# that strands the box, so leave nothing to chance -- and SAY SO ON SCREEN.
+	# The old code only wrote those two lines to a logfile nobody was reading.
+	arm_client
+	drop_pinned
+	notify "WiFi uplink is DOWN" \
+		"Repeater is off but '$CON_NORMAL' would not associate. Autoconnect is re-armed -- move back into range, or run: nmcli con up $CON_NORMAL"
+	return 4
+}
+
+# ------------------------------------------------------------ status
+
+do_status() {
+	local up=no
+	is_up && up=yes
+	echo "repeater:  $up"
+	echo "uplink:    $(iw dev $STA_IF link 2>/dev/null | awk '/^Connected/{c=$3} /SSID/{s=$2} /signal/{g=$2" "$3} END{if(c) print s" via "c" ch"; else print "down"}')"
+	echo "sta chan:  $(sta_chan)"
+	echo "sta sig:   $(iw dev $STA_IF link 2>/dev/null | awk '/signal/{print $2, $3}')"
+	if [ "$up" = yes ]; then
+		echo "ap ssid:   $SSID"
+		echo "ap addr:   $AP_ADDR/24"
+		echo "clients:   $(iw dev $AP_IF station dump 2>/dev/null | grep -c '^Station')"
+		iw dev "$AP_IF" station dump 2>/dev/null | awk '/^Station/{print "  - "$2}'
+	fi
+}
+
+# ------------------------------------------------------- deadman net
+
+do_deadman() {
+	local secs=$1
+	say "deadman armed: reverting in ${secs}s unless 'uc-repeater confirm' is run"
+	( exec 9>&-          # never hold the parent's lock across the sleep
+	  sleep "$secs"
+	  if [ ! -e "$RUN/confirmed" ]; then
+		say "deadman EXPIRED -- reverting to normal client"
+		take_lock 120
+		do_down
+	  else
+		say "deadman cancelled by confirm"
+	  fi
+	) &
+}
+
+case "${1:-}" in
+	up)
+		shift
+		dm=0
+		[ "${1:-}" = "--deadman" ] && dm=${2:-180}
+		need_root; take_lock
+		do_up
+		[ "$dm" != 0 ] && do_deadman "$dm"
+		;;
+	down)    need_root; take_lock; do_down || exit $? ;;
+	restore)
+		need_root; take_lock 120
+		saved=$(cat "$STATE" 2>/dev/null || echo down)
+		if [ "$saved" != up ]; then
+			# Leaving the repeater off: make sure the normal profile can
+			# autoconnect, so the box comes up as an ordinary WiFi client.
+			# arm_client (not just CON_NORMAL) so a box booting with the repeater
+			# off can never autoconnect onto the 2.4 GHz pinned profile instead.
+			# Both profiles carry the same SSID, so without this they compete.
+			arm_client
+			drop_pinned
+			say "restore: saved state is '$saved' -- leaving repeater off"
+			exit 0
+		fi
+		is_up && { say "restore: already up"; exit 0; }
+		NOSAVE=1        # a boot-time failure must not erase the saved preference
+		say "restore: saved state is 'up' -- starting repeater"
+		i=0
+		while ! nmcli -t -f STATE general 2>/dev/null | grep -q connected; do
+			i=$((i+1)); [ "$i" -gt 60 ] && { say "restore: NM never reached connected"; exit 0; }
+			sleep 1
+		done
+		do_up || say "restore: bring-up failed -- staying a normal client"
+		;;
+	toggle)  need_root; take_lock; if is_up; then do_down || exit $?; else do_up; fi ;;
+	state)   if is_up; then echo up; else echo down; fi ;;
+	status)  do_status ;;
+	confirm) need_root; mkdir -p "$RUN"; touch "$RUN/confirmed"; say "confirmed -- deadman cancelled" ;;
+	*)  echo "usage: uc-repeater {up [--deadman SECS]|down|toggle|state|status|confirm}"; exit 1 ;;
+esac

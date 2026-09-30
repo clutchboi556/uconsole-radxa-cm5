@@ -1,0 +1,6 @@
+type       = scripted
+command    = /usr/bin/uc-repeater restore
+logfile    = /var/log/dinit/uc-repeater-restore.log
+waits-for  = NetworkManager
+waits-for  = wifi-regdom
+restart    = false

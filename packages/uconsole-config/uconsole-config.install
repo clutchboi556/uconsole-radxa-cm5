@@ -9,12 +9,12 @@
 #   panel-autorecover, root-ro   on demand / placeholder
 _boot_services="NetworkManager wifi-regdom wifi-blackbox wifi-watchdog
   uconsole-power zram-swap eth-restore kbd-backlight-follow
-  bluetooth-mt7961 bluetoothd keyd"
+  bluetooth-mt7961 bluetoothd keyd uc-repeater-restore"
 
 _all_services="bluetoothd bluetooth-mt7961 clock-step eth-restore gpu-accel
   kbd-backlight-follow keyd NetworkManager network-online panel-autorecover
-  root-ro uconsole-power watchdog-pet wifi-blackbox wifi-regdom wifi-watchdog
-  zram-swap"
+  root-ro uc-repeater-restore uconsole-power watchdog-pet wifi-blackbox
+  wifi-regdom wifi-watchdog zram-swap"
 
 # A service whose program is not installed is skipped: it would only fail
 # at every boot.
@@ -22,6 +22,7 @@ _runnable() {
   case $1 in
     keyd)       [ -x /usr/bin/keyd ] ;;
     bluetoothd) [ -x /usr/lib/bluetooth/bluetoothd ] ;;
+    uc-repeater-restore) [ -x /usr/bin/hostapd ] && [ -x /usr/bin/dnsmasq ] ;;
     *)          true ;;
   esac
 }
