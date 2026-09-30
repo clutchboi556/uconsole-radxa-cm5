@@ -1,0 +1,82 @@
+#!/bin/sh
+# NetworkManager dispatcher: accept the tailnet's subnet route for the home
+# LAN only when we are NOT already on that LAN.
+#
+# "On the LAN" = some interface's default gateway is $LAN_GW AND answers with
+# $LAN_GW_MAC. That covers every SSID and wired port on that LAN, and ignores
+# foreign networks that happen to reuse the same addresses.
+#
+# Why: with --accept-routes on while on the LAN, Linux sends LAN traffic into
+# the tunnel, so nothing on the LAN can reach this box (replies leave via
+# tailscale0 and die). Outbound still works through the subnet router, so
+# the breakage is easy to miss.
+#
+# Configured by /etc/default/tailscale-accept-routes; does nothing without it
+# or without tailscale. Run by hand (as root, no args) to re-evaluate now;
+# --check prints the decision without changing anything.
+
+CONF=/etc/default/tailscale-accept-routes
+LOG=/var/log/tailscale-accept-routes.log
+
+command -v tailscale >/dev/null 2>&1 || exit 0
+[ -r "$CONF" ] || exit 0
+. "$CONF"
+[ -n "$LAN_GW" ] && [ -n "$LAN_GW_MAC" ] || exit 0
+LAN_GW_MAC=$(echo "$LAN_GW_MAC" | tr A-F a-f)  # ip neigh prints lowercase
+
+case "$2" in
+	up|down|dhcp4-change|connectivity-change|reapply|"") ;;
+	*) exit 0 ;;
+esac
+
+gw_mac() {  # $1 = dev
+	ip neigh show "$LAN_GW" dev "$1" | awk '{for (i = 1; i < NF; i++) if ($i == "lladdr") print $(i + 1)}'
+}
+
+on_lan() {
+	for dev in $(ip -4 route show default | awk -v gw="$LAN_GW" '$3 == gw {print $5}'); do
+		mac=$(gw_mac "$dev")
+		if [ -z "$mac" ]; then
+			# No neighbour entry yet (fresh DHCP). -I binds to the device,
+			# which bypasses tailscale's policy routes.
+			ping -c1 -W1 -I "$dev" "$LAN_GW" >/dev/null 2>&1
+			mac=$(gw_mac "$dev")
+		fi
+		[ "$mac" = "$LAN_GW_MAC" ] && return 0
+	done
+	return 1
+}
+
+decide() {
+	if on_lan; then echo false; else echo true; fi
+}
+
+if [ "$1" = "--check" ]; then
+	echo "accept-routes should be: $(decide)"
+	exit 0
+fi
+
+apply() {
+	exec 9>/run/tailscale-accept-routes.lock
+	flock 9
+	sleep 2  # let DHCP/ARP settle after the event
+	want=$(decide)
+	# tailscaled may not be up yet at boot; retry for ~60s.
+	i=0
+	while [ $i -lt 30 ]; do
+		have=$(tailscale debug prefs 2>/dev/null | awk -F'[:,]' '/"RouteAll"/ {gsub(/ /, "", $2); print $2}')
+		if [ -n "$have" ]; then
+			[ "$have" = "$want" ] && exit 0
+			if tailscale set --accept-routes="$want"; then
+				echo "$(date '+%F %T') ${1:-manual}/${2:-} accept-routes $have -> $want" >>"$LOG"
+				exit 0
+			fi
+		fi
+		i=$((i + 1))
+		sleep 2
+	done
+	echo "$(date '+%F %T') ${1:-manual}/${2:-} FAILED to set accept-routes=$want" >>"$LOG"
+}
+
+# The dispatcher kills slow scripts, so detach.
+apply "$@" </dev/null >/dev/null 2>&1 &

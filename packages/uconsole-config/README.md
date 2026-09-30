@@ -168,6 +168,29 @@ in `backup=`. `networkmanager-dinit` contains nothing else.
 old `trap 'kill 0' EXIT INT TERM` makes bash 5.3 re-enter its own handler, and
 it segfaulted on every stop on this board.
 
+## Tailscale subnet routes
+
+The home LAN is reachable over Tailscale through a subnet router, which only
+works away from home if `tailscale set --accept-routes` is on. **On Linux that
+setting must be off while you are on the LAN itself.** Otherwise the LAN's
+routes point into the tunnel: outbound connections still work (through the
+subnet router, SNATed), so it looks fine, but nothing on the LAN can reach
+the uConsole — pings and ssh to it die, because its replies leave through
+`tailscale0`. Seen 2026-09-29.
+
+`networkmanager/dispatcher.d/90-tailscale-accept-routes` switches it on every
+NetworkManager up/down/DHCP/connectivity event: **off** while any interface's
+default gateway is `LAN_GW` answering with `LAN_GW_MAC`, **on** everywhere
+else. Matching the gateway's MAC means every SSID and wired port on the LAN
+counts as home without listing them, and a foreign network that reuses
+`192.168.50.x` does not. Both values live in `/etc/default/tailscale-accept-routes`;
+without that file, or without `tailscale`, the script does nothing. At boot it
+retries for about a minute while `tailscaled` starts.
+
+- `90-tailscale-accept-routes --check` (as root) prints the decision, changes nothing.
+- Each switch is logged to `/var/log/tailscale-accept-routes.log`.
+- `nm-dispatcher` is D-Bus activated, so this works without systemd.
+
 ## Configuration files
 
 | File | Purpose |
@@ -176,6 +199,8 @@ it segfaulted on every stop on this board.
 | `modprobe/blacklist-mt7961-bt.conf` | Keeps BT out of early boot — see above |
 | `modprobe/cfg80211-regdom.conf` | `ieee80211_regdom=US` — see WiFi |
 | `networkmanager/98-logging.conf` | → `/usr/lib/NetworkManager/conf.d/`; narrows log domains |
+| `networkmanager/dispatcher.d/90-tailscale-accept-routes` | → `/usr/lib/NetworkManager/dispatcher.d/`; Tailscale accept-routes on/off by network — see above |
+| `default/tailscale-accept-routes` | → `/etc/default/`, in `backup=`; the home LAN's gateway IP and MAC for the script above |
 | `polkit/49-nm-wheel.rules` | → `/usr/share/polkit-1/rules.d/`; wheel gets NetworkManager control with no password prompt, so the network menu still works when the session has lost its elogind registration. Trade-off: that includes a plain ssh login |
 | `sudoers/*` | → `/etc/sudoers.d/`, mode 0440; NOPASSWD rules for the `wheel` group on `set-backlight`, `bgclamp`, `eth-toggle`, `wifi-reset`. `package()` runs `visudo -cf` on each and refuses to build a broken one |
 | `keyd/default.conf` | Moonlight shortcut chords (hold A + letter) |

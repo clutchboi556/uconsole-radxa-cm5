@@ -1,0 +1,11 @@
+# Read by /usr/lib/NetworkManager/dispatcher.d/90-tailscale-accept-routes.
+#
+# The LAN that the tailnet's subnet router shares. While any interface's
+# default gateway is LAN_GW answering with LAN_GW_MAC, tailscale's
+# accept-routes is turned OFF (we are on the LAN already); everywhere else it
+# is turned ON. Empty either value to disable the switching.
+#
+# The MAC is what tells this LAN apart from any other network that reuses the
+# same addresses. Find it with:  ip neigh show <gateway>
+LAN_GW=192.168.50.1
+LAN_GW_MAC=aa:bb:cc:dd:ee:ff

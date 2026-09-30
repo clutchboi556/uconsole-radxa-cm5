@@ -9,7 +9,7 @@
 #   makepkg --config <(sed 's/^CARCH=.*/CARCH="aarch64"/' /etc/makepkg.conf)
 
 pkgname=uconsole-config
-pkgver=2026.09.21
+pkgver=2026.09.29
 pkgrel=1
 pkgdesc="uConsole (Radxa CM5) system bring-up: dinit services, power, panel, Bluetooth and WiFi recovery"
 arch=('aarch64')
@@ -24,6 +24,7 @@ optdepends=(
   'bluez: Bluetooth (bluetoothd service)'
   'libnotify: desktop notifications from wifi-reset / wifi-watchdog'
   'libxss: xssidle / backlight-idle.sh (X11 session only)'
+  'tailscale: accept-routes switching by network (NetworkManager dispatcher)'
 )
 # The stock networkmanager-dinit runs NetworkManager with no log file, and its
 # only backend is syslog -- which this board does not have. Owning the service
@@ -44,6 +45,7 @@ backup=(
   "${_etc_dinit[@]/#/etc/dinit.d/}"
   "${_sudoers[@]/#/etc/sudoers.d/}"
   'etc/keyd/default.conf'
+  'etc/default/tailscale-accept-routes'
 )
 
 package() {
@@ -70,6 +72,9 @@ package() {
   install -Dm644 -t "$pkgdir/usr/lib/modprobe.d"            "$src"/modprobe/*.conf
   install -Dm644 -t "$pkgdir/usr/lib/udev/rules.d"          "$src"/udev/*.rules
   install -Dm644 -t "$pkgdir/usr/lib/NetworkManager/conf.d" "$src"/networkmanager/*.conf
+  # nm-dispatcher skips scripts that are group/other-writable or not root's.
+  install -Dm755 -t "$pkgdir/usr/lib/NetworkManager/dispatcher.d" "$src"/networkmanager/dispatcher.d/*
+  install -Dm644 "$src/default/tailscale-accept-routes" "$pkgdir/etc/default/tailscale-accept-routes"
   install -Dm644 -t "$pkgdir/usr/share/polkit-1/rules.d"    "$src"/polkit/*.rules
   install -Dm644 -t "$pkgdir/usr/share/X11/xorg.conf.d"     "$src"/xorg/*.conf
 
