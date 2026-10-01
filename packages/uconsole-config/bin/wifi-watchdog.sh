@@ -38,7 +38,7 @@ up() { cut -d. -f1 /proc/uptime; }
 notify() {
 	[ -S /run/user/1000/bus ] || return 0
 	sudo -u "#1000" env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
-		notify-send -u critical -a Wi-Fi -i network-wireless-offline "$1" "$2" \
+		notify-send -u critical -a Wi-Fi -h string:omarchy-glyph:󰖪 "$1" "$2" \
 		>/dev/null 2>&1 || :
 }
 

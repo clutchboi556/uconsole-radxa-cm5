@@ -100,6 +100,7 @@ this failing means no package management.
 | `wifi-regdom` | `iw reg reload` then `iw reg set US`, once a wiphy exists |
 | `wifi-reset` | Re-initialises the MT7961 without a reboot. Invoked via NOPASSWD sudo |
 | `wifi-watchdog.sh` | Detects a mute radio and calls `wifi-reset` |
+| `wifi-powercycle` | Cuts and restores VBUS to the dongle (hub 1-1.4) for a wedge `wifi-reset` can't clear. Run by hand as root; not yet proven on hardware |
 | `wifi-blackbox.sh` | Logs NM state, `iw` events and the autoconnect trap state |
 | `uc-repeater` | Single-radio WiFi repeater (`up`/`down`/`toggle`/`status`). Invoked via NOPASSWD sudo |
 

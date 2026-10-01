@@ -1,0 +1,179 @@
+#!/bin/bash
+# wifi-powercycle -- cut and restore VBUS to the MT7961 WiFi dongle: the
+# software version of unplugging it.
+#
+# Why not wifi-reset: 2026-09-30 the chip wedged (NM activations never reached
+# the radio) and wifi-reset's unbind hung in the kernel -- mt7921u's disconnect
+# waits on the dead chip. Once the device is really gone, usb_disconnect marks it
+# NOTATTACHED *before* calling the driver, so every URB fails at once with
+# -ENODEV and the driver's teardown can't block on the chip.
+#
+# How: the dongle sits alone on hub 1-1.4 (CH334, 1a86:8091) whose descriptor
+# claims GANGED power switching, so all its ports are switched together
+# (ClearPortFeature/SetPortFeature PORT_POWER over usbfs, like uhubctl). That's
+# only safe because nothing else is on that hub -- checked every run. The
+# descriptor can't tell us whether the switch is actually wired on the board;
+# the device vanishing from USB while power is off is the proof.
+#
+# Power is restored on every exit path. Bluetooth (same chip) bounces too.
+#
+# exit 0 = power cut worked and wlan0 came back
+#      1 = not root / dongle or hub not found / hub not safe to switch
+#      2 = another reset running
+#      3 = hub ignored the power-off (dongle never vanished) -- switch not wired
+#      4 = power cycled but wlan0 did not come back -- reboot
+#
+# wifi-powercycle --check   read-only: hub descriptor, port status, occupancy.
+
+IF=${WIFI_IF:-wlan0}
+VID=0e8d PID=7961
+LOG=/var/log/wifi-watchdog.log
+LOCK=/run/wifi-reset.lock   # shared with wifi-reset: never run both at once
+OFF_SECS=${OFF_SECS:-3}     # hold power off this long once the device is gone
+GONE_WAIT=10                # the device should drop off USB within this
+BACK_WAIT=40                # re-enumerate + firmware download + wlan0
+
+stamp() { printf '%s u%.0f' "$(date '+%F %T')" "$(cut -d' ' -f1 /proc/uptime)"; }
+say() { printf '%s PWRCYC %s\n' "$(stamp)" "$*" | tee -a "$LOG" >&2; }
+
+# Root has no session bus, so aim at the invoking user's (same as wifi-reset).
+notify() {
+	local uid user
+	uid=${SUDO_UID:-1000}
+	user=${SUDO_USER:-$(id -nu "$uid" 2>/dev/null)}
+	[ -n "$user" ] || return 0
+	[ -S "/run/user/$uid/bus" ] || return 0
+	sudo -u "$user" env \
+		DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
+		notify-send -u "${3:-normal}" -a Wi-Fi -h string:omarchy-glyph:󰖩 "$1" "$2" \
+		>/dev/null 2>&1 || :
+}
+
+# hubctl <usbfs node> desc|status|off|on [ports...]
+# Hub-class control requests on ep0; each has a 1 s timeout, so they can't hang.
+hubctl() {
+	python3 - "$@" <<'EOF'
+import ctypes, fcntl, struct, sys
+USBDEVFS_CONTROL = 0xC0185500          # _IOWR('U', 0, struct usbdevfs_ctrltransfer), 64-bit
+PORT_POWER = 8
+node, op, ports = sys.argv[1], sys.argv[2], [int(p) for p in sys.argv[3:]]
+fd = open(node, "rb+", buffering=0)
+
+def ctrl(rtype, req, val, idx, length):
+    buf = ctypes.create_string_buffer(max(length, 1))
+    ptr = ctypes.addressof(buf) if length else 0
+    arg = bytearray(struct.pack("BBHHHIxxxxQ", rtype, req, val, idx, length, 1000, ptr))
+    n = fcntl.ioctl(fd, USBDEVFS_CONTROL, arg, True)
+    return buf.raw[:n]
+
+if op == "desc":
+    d = ctrl(0xA0, 6, 0x2900, 0, 71)     # GET_DESCRIPTOR(hub)
+    ch = d[3] | d[4] << 8
+    mode = ["ganged", "per-port", "none", "none"][ch & 3]
+    print(d[2], mode, d[5] * 2)          # ports, switching mode, PwrOn2PwrGood ms
+elif op == "status":
+    for p in ports:
+        st = ctrl(0xA3, 0, 0, p, 4)      # GET_STATUS(port)
+        w = st[0] | st[1] << 8
+        print(p, "power=%d" % (w >> 8 & 1), "connect=%d" % (w & 1), "enable=%d" % (w >> 1 & 1))
+elif op in ("off", "on"):
+    for p in ports:                      # CLEAR_FEATURE / SET_FEATURE(PORT_POWER)
+        ctrl(0x23, 1 if op == "off" else 3, PORT_POWER, p, 0)
+EOF
+}
+
+node_of() { printf '/dev/bus/usb/%03d/%03d' "$(cat "$1/busnum")" "$(cat "$1/devnum")"; }
+
+[ "$(id -u)" = 0 ] || { echo "wifi-powercycle: must run as root" >&2; exit 1; }
+
+usbdev=""
+for d in /sys/bus/usb/devices/*; do
+	[ "$(cat "$d/idVendor" 2>/dev/null)" = "$VID" ] &&
+	[ "$(cat "$d/idProduct" 2>/dev/null)" = "$PID" ] && { usbdev=${d##*/}; break; }
+done
+[ -n "$usbdev" ] || { say "no $VID:$PID on USB -- dongle gone, nothing to cycle"; exit 1; }
+
+hub=${usbdev%.*}                      # 1-1.4.2 -> 1-1.4
+[ "$hub" != "$usbdev" ] && [ -e "/sys/bus/usb/devices/$hub/maxchild" ] ||
+	{ say "dongle $usbdev is not behind a hub"; exit 1; }
+hubsys=/sys/bus/usb/devices/$hub
+hubnode=$(node_of "$hubsys")
+nports=$(cat "$hubsys/maxchild")
+ports=$(seq 1 "$nports")
+
+read -r dports mode pgood < <(hubctl "$hubnode" desc) || { say "can't read hub $hub descriptor"; exit 1; }
+
+# Ganged = every port goes dark, so the dongle must be the hub's only child.
+others=""
+for c in "$hubsys"/"$hub".*; do
+	[ -e "$c/idVendor" ] || continue
+	[ "${c##*/}" = "$usbdev" ] && continue
+	others+=" ${c##*/}($(cat "$c/idVendor"):$(cat "$c/idProduct"))"
+done
+
+if [ "${1:-}" = --check ]; then
+	echo "dongle=$usbdev hub=$hub ($(cat "$hubsys/idVendor"):$(cat "$hubsys/idProduct")) node=$hubnode"
+	echo "hub: ports=$dports switching=$mode PwrOn2PwrGood=${pgood}ms"
+	echo "other devices on hub:${others:- none}"
+	hubctl "$hubnode" status $ports | sed 's/^/port /'
+	[ "$mode" = none ] && { echo "verdict: hub has no power switching -- can't cycle"; exit 3; }
+	[ -n "$others" ] && [ "$mode" = ganged ] && { echo "verdict: UNSAFE -- ganged hub has other devices"; exit 1; }
+	echo "verdict: OK to try (descriptor can't prove the switch is wired; only a real cycle can)"
+	exit 0
+fi
+
+[ "$mode" = none ] && { say "hub $hub has no power switching -- can't cycle"; exit 3; }
+[ -n "$others" ] && [ "$mode" = ganged ] && { say "REFUSED: ganged hub $hub also carries$others"; exit 1; }
+
+# Never hand this fd to anything we spawn that might outlive us.
+exec 9>"$LOCK"
+flock -n 9 || { say "BUSY -- another reset is running"; exit 2; }
+
+# From here on, power MUST come back whatever happens. (Clear the trap inside
+# its own handler: a re-entering `trap ... EXIT INT TERM` segfaults bash 5.3 on
+# arm64 -- see wifi-blackbox.)
+restore() { trap - EXIT INT TERM; hubctl "$hubnode" on $ports 2>/dev/null; }
+trap restore EXIT INT TERM
+
+say "start (usb=$usbdev hub=$hub switching=$mode ports=$nports by=${SUDO_USER:-root})"
+hubctl "$hubnode" off $ports || say "power-off request failed (continuing to restore)"
+
+gone=0
+for ((i = 0; i < GONE_WAIT; i++)); do
+	[ -e "/sys/bus/usb/devices/$usbdev" ] || { gone=1; break; }
+	sleep 1
+done
+
+if [ "$gone" = 0 ]; then
+	restore
+	say "FAILED: $usbdev still on USB ${GONE_WAIT}s after power-off -- hub $hub ignores PORT_POWER (switch not wired)"
+	notify "Wi-Fi power cycle failed" "The hub can't cut power to the adapter -- reboot to recover" critical
+	exit 3
+fi
+
+say "power off -- $usbdev dropped off USB after ${i}s; holding ${OFF_SECS}s"
+sleep "$OFF_SECS"
+restore
+say "power on"
+
+back=0
+for ((i = 0; i < BACK_WAIT; i++)); do
+	[ -e "/sys/class/net/$IF" ] && { back=1; break; }
+	sleep 1
+done
+if [ "$back" = 0 ]; then
+	say "FAILED: power restored but $IF not back after ${BACK_WAIT}s"
+	notify "Wi-Fi power cycle failed" "Adapter did not come back -- reboot to recover" critical
+	exit 4
+fi
+say "OK -- $IF back after ${i}s"
+
+# A fresh device must not inherit a device-level autoconnect block from before
+# (same as wifi-reset).
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+	nmcli -g GENERAL.STATE dev show "$IF" >/dev/null 2>&1 && break
+	sleep 1
+done
+nmcli dev set "$IF" autoconnect yes >/dev/null 2>&1 || say "note: nmcli dev set $IF autoconnect yes failed"
+notify "Wi-Fi adapter power-cycled" "Adapter re-initialised; reconnecting…"
+exit 0

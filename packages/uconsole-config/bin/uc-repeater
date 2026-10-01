@@ -49,7 +49,7 @@ notify() {
 	[ -S "/run/user/$uid/bus" ] || return 0
 	sudo -u "$user" env \
 		DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
-		notify-send -u critical -a Repeater -i network-wireless-offline "$1" "$2" \
+		notify-send -u critical -a Repeater -h string:omarchy-glyph:󰯡 "$1" "$2" \
 		>/dev/null 2>&1 || :
 }
 

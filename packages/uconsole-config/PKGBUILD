@@ -9,8 +9,8 @@
 #   makepkg --config <(sed 's/^CARCH=.*/CARCH="aarch64"/' /etc/makepkg.conf)
 
 pkgname=uconsole-config
-pkgver=2026.09.29
-pkgrel=2
+pkgver=2026.09.30
+pkgrel=1
 pkgdesc="uConsole (Radxa CM5) system bring-up: dinit services, power, panel, Bluetooth and WiFi recovery"
 arch=('aarch64')
 url="https://github.com/clutchboi556/uconsole-radxa-cm5"
