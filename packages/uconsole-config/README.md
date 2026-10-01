@@ -201,6 +201,11 @@ dnsmasq output, is logged to `/var/log/uc-repeater.log`.
 - `arm_client` clears the device-level autoconnect block that
   `nmcli dev disconnect` leaves behind. Neither the WiFi switch nor an rfkill
   toggle clears it.
+- `toggle` ignores a request that arrives within `TOGGLE_DEBOUNCE` (5 s) of the
+  last toggle finishing, and exits 3, the same as when it is busy. Bring-up
+  scans first and shows nothing for ~5 s, so a second press on a button that
+  seemed dead used to land just as it finished and turn it straight back off.
+  Explicit `up`/`down` are not debounced.
 - A `flock` stops a second button press from starting a competing bring-up.
   `hostapd` is started with that fd closed, or it would hold the lock for as
   long as the repeater runs.

@@ -31,6 +31,7 @@ PSK=changeme12
 # to a -79 dBm AP while the same SSID was at 99% on ch 40.
 PIN_CHAN=auto        # auto, or a fixed NON-DFS channel: 1-11, 36-48, or 149-165
 PIN_FALLBACK=11      # used when auto finds no usable BSS
+TOGGLE_DEBOUNCE=5    # seconds after a toggle finishes during which toggle is ignored
 [ -r "$CONF" ] && . "$CONF"
 
 # Everything lands in $LOG, whoever ran us: interactively, from the waybar
@@ -436,7 +437,28 @@ case "${1:-}" in
 		done
 		do_up || say "restore: bring-up failed -- staying a normal client"
 		;;
-	toggle)  need_root; take_lock; if is_up; then do_down || exit $?; else do_up; fi ;;
+	toggle)
+		need_root; take_lock
+		# A click that lands just after a bring-up finishes is nearly always a
+		# second click on a button that seemed dead (up gives no sign of life
+		# for ~5 s while it scans), not a request to turn it straight back off.
+		# On 2026-09-30 one came up at 21:43:04 and was torn down the same second.
+		# Explicit up/down are not debounced.
+		age=$(( $(date +%s) - $(stat -c %Y "$RUN/changed" 2>/dev/null || echo 0) ))
+		if [ "$age" -ge 0 ] && [ "$age" -lt "$TOGGLE_DEBOUNCE" ]; then
+			say "toggle ignored: ${age}s after the last change (debounce ${TOGGLE_DEBOUNCE}s)"
+			exit 3
+		fi
+		if is_up; then
+			say "toggle: turning off"
+			do_down; rc=$?
+		else
+			say "toggle: turning on"
+			do_up; rc=$?
+		fi
+		touch "$RUN/changed"
+		exit $rc
+		;;
 	state)   if is_up; then echo up; else echo down; fi ;;
 	status)  do_status ;;
 	confirm) need_root; mkdir -p "$RUN"; touch "$RUN/confirmed"; say "confirmed -- deadman cancelled" ;;
