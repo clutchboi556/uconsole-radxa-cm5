@@ -4,7 +4,8 @@
 # The mt7921 combination line allows  #{managed} + #{AP} <= 3, #channels <= 1,
 # so the AP vif MUST live on the STA's channel, and that channel must be
 # non-DFS (this driver advertises no radar-detect widths -> no AP on ch 52-140).
-# We therefore pin the uplink to 2.4 GHz ch 11 while the repeater is up, and
+# We therefore pin the uplink to one usable channel while the repeater is up
+# (by default the strongest BSS of the uplink SSID on a non-DFS channel), and
 # put it back on the free-roaming profile on the way down.
 
 set -u
@@ -24,8 +25,12 @@ LOG=/var/log/uc-repeater.log
 
 SSID=uconsole-rp
 PSK=changeme12
-PIN_BAND=bg          # bg = 2.4 GHz, a = 5 GHz
-PIN_CHAN=11          # must be NON-DFS: 1-11, 36-48, or 149-165
+# auto = scan at `up` and take the strongest BSS of CON_NORMAL's SSID on a
+# usable channel. A fixed pin is a trap on a multi-AP network: ch 11 was right
+# where it was chosen, but on 2026-09-30, a few rooms away, it dragged the uplink
+# to a -79 dBm AP while the same SSID was at 99% on ch 40.
+PIN_CHAN=auto        # auto, or a fixed NON-DFS channel: 1-11, 36-48, or 149-165
+PIN_FALLBACK=11      # used when auto finds no usable BSS
 [ -r "$CONF" ] && . "$CONF"
 
 # Everything lands in $LOG, whoever ran us: interactively, from the waybar
@@ -86,6 +91,31 @@ hw_mode_for() {
 	esac
 }
 
+# NM's band name for a channel; PIN_BAND in older confs is ignored.
+band_for() { [ "$1" -le 14 ] && echo bg || echo a; }
+
+# The strongest BSS of CON_NORMAL's SSID on a channel the AP can share,
+# picked from a fresh scan while the STA is still free-roaming. Prints the
+# channel; logs what it chose and what it skipped.
+pick_chan() {
+	local ssid best="" bestsig=-1 skipped="" chan sig rest
+	ssid=$(nmcli -g 802-11-wireless.ssid con show "$CON_NORMAL" 2>/dev/null)
+	[ -n "$ssid" ] || return 1
+	# SSID last: nmcli -t escapes ':' inside it, but CHAN and SIGNAL never hold one.
+	while IFS=: read -r chan sig rest; do
+		[ "${rest//\\:/:}" = "$ssid" ] || continue
+		[[ $chan =~ ^[0-9]+$ && $sig =~ ^[0-9]+$ ]] || continue
+		if ! hw_mode_for "$chan" >/dev/null; then
+			skipped="$skipped ch$chan/$sig%"; continue
+		fi
+		[ "$sig" -gt "$bestsig" ] && { best=$chan; bestsig=$sig; }
+	done < <(nmcli -t -f CHAN,SIGNAL,SSID dev wifi list ifname "$STA_IF" --rescan yes 2>/dev/null)
+	# say goes to stderr here: stdout is the channel the caller captures.
+	[ -n "$best" ] || { say "auto: no usable '$ssid' BSS in the scan${skipped:+ (DFS only:$skipped)}" >&2; return 1; }
+	say "auto: strongest usable '$ssid' BSS is ch $best at $bestsig%${skipped:+ (skipped DFS:$skipped)}" >&2
+	echo "$best"
+}
+
 NOSAVE=0
 save() {
 	[ "$NOSAVE" = 1 ] && return 0
@@ -134,14 +164,19 @@ do_up() {
 	# The default below is public (it is in the repo): never beacon with it.
 	[ "$PSK" = changeme12 ] && die "set PSK= in $CONF first (the built-in one is a placeholder)"
 
-	local want_mode
-	want_mode=$(hw_mode_for "$PIN_CHAN") \
-		|| die "PIN_CHAN=$PIN_CHAN is DFS or invalid; use 1-11, 36-48, or 149-165"
+	local pin
+	if [ "$PIN_CHAN" = auto ]; then
+		pin=$(pick_chan) || { pin=$PIN_FALLBACK; say "auto: falling back to ch $pin"; }
+	else
+		pin=$PIN_CHAN
+	fi
+	hw_mode_for "$pin" >/dev/null \
+		|| die "channel $pin is DFS or invalid; use 1-11, 36-48, or 149-165"
 
-	say "pinning uplink to ch $PIN_CHAN (band $PIN_BAND) via $CON_REPEATER"
+	say "pinning uplink to ch $pin (band $(band_for "$pin")) via $CON_REPEATER"
 	make_pinned || die "could not create $CON_REPEATER from $CON_NORMAL"
 	nmcli -w 20 con modify "$CON_REPEATER" \
-		802-11-wireless.band "$PIN_BAND" 802-11-wireless.channel "$PIN_CHAN"
+		802-11-wireless.band "$(band_for "$pin")" 802-11-wireless.channel "$pin"
 	# The pinned profile MUST be able to autoconnect while the repeater is up.
 	# It used to be autoconnect=no, and the line below ALSO switches CON_NORMAL
 	# off -- so for the whole time the repeater was up the STA had no
@@ -166,7 +201,7 @@ do_up() {
 	[ -n "$ch" ] || { do_down; die "cannot read STA channel"; }
 	hw_mode_for "$ch" >/dev/null \
 		|| { do_down; die "STA landed on ch $ch (DFS) -- AP cannot beacon there"; }
-	[ "$ch" = "$PIN_CHAN" ] || say "note: STA on ch $ch, not the requested $PIN_CHAN"
+	[ "$ch" = "$pin" ] || say "note: STA on ch $ch, not the requested $pin"
 	say "uplink associated on ch $ch, $(iw dev $STA_IF link | awk '/signal/{print $2, $3}')"
 
 	say "creating AP vif $AP_IF on $PHY"
@@ -175,7 +210,7 @@ do_up() {
 
 	write_hostapd "$ch" 1
 	if ! start_hostapd; then
-		say "hostapd failed with 802.11n; retrying as plain 11g/20 MHz"
+		say "hostapd failed with 802.11n; retrying without it (20 MHz legacy)"
 		write_hostapd "$ch" 0
 		start_hostapd || { do_down; die "hostapd would not start -- see $LOG"; }
 	fi

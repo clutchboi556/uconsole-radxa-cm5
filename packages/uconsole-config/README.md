@@ -172,10 +172,19 @@ in `backup=`. `networkmanager-dinit` contains nothing else.
 `uc-repeater up` adds an AP interface next to `wlan0` on the same MT7961 and
 NATs its clients (`hostapd` + `dnsmasq` + `nftables`, all optdepends). The
 mt7921 allows STA + AP on **one channel only**, and it cannot run an AP on a
-DFS channel, so while the repeater is up the uplink is pinned (default 2.4 GHz
-ch 11) through a second profile, `home-pinned`. The names are `CON_NORMAL`
-and `CON_REPEATER` at the top of the script. The AP's SSID, PSK and pin go in
-`/etc/uc-repeater.conf` (root, 0600, not shipped). `up` refuses to start while
+DFS channel, so while the repeater is up the uplink is pinned to one channel
+through a second profile, `home-pinned`. The names are `CON_NORMAL` and
+`CON_REPEATER` at the top of the script. The AP's SSID, PSK and pin go in
+`/etc/uc-repeater.conf` (root, 0600, not shipped).
+
+- **The channel is chosen at `up` (`PIN_CHAN=auto`, the default).** `up` scans
+  and pins to the strongest BSS of the normal profile's SSID on a channel the
+  AP can share (1-11, 36-48, 149-165), so the AP may well end up on 5 GHz. If
+  nothing usable is in range it falls back to `PIN_FALLBACK` (ch 11). A number
+  in `PIN_CHAN` still forces that channel. It used to be a fixed ch 11, which
+  on a multi-AP network meant a -79 dBm AP while the same SSID was at 99% on
+  ch 40 a room away (2026-09-30). `PIN_BAND` is no longer read; the band follows
+  the channel. `up` refuses to start while
 the PSK is still the built-in placeholder. Everything, including hostapd and
 dnsmasq output, is logged to `/var/log/uc-repeater.log`.
 
