@@ -30,7 +30,7 @@ VID=0e8d PID=7961
 LOG=/var/log/wifi-watchdog.log
 LOCK=/run/wifi-reset.lock   # shared with wifi-reset: never run both at once
 OFF_SECS=${OFF_SECS:-3}     # hold power off this long once the device is gone
-GONE_WAIT=10                # the device should drop off USB within this
+GONE_WAIT=10                # the hub should report the port empty within this
 BACK_WAIT=40                # re-enumerate + firmware download + wlan0
 
 stamp() { printf '%s u%.0f' "$(date '+%F %T')" "$(cut -d' ' -f1 /proc/uptime)"; }
@@ -138,35 +138,44 @@ trap restore EXIT INT TERM
 say "start (usb=$usbdev hub=$hub switching=$mode ports=$nports by=${SUDO_USER:-root})"
 hubctl "$hubnode" off $ports || say "power-off request failed (continuing to restore)"
 
+# Proof the power really went: the hub reports nothing connected on the dongle's
+# port. Don't wait for the device to leave sysfs -- 2026-10-04 the cut worked
+# (mt7921u: tx urb failed -71 at once) but the kernel never noticed until power
+# came back, then logged the disconnect and re-enumerated it as a new device.
+dport=${usbdev##*.}
+olddev=$(cat "/sys/bus/usb/devices/$usbdev/devnum")
 gone=0
 for ((i = 0; i < GONE_WAIT; i++)); do
+	hubctl "$hubnode" status "$dport" 2>/dev/null | grep -q 'connect=0' && { gone=1; break; }
 	[ -e "/sys/bus/usb/devices/$usbdev" ] || { gone=1; break; }
 	sleep 1
 done
 
 if [ "$gone" = 0 ]; then
 	restore
-	say "FAILED: $usbdev still on USB ${GONE_WAIT}s after power-off -- hub $hub ignores PORT_POWER (switch not wired)"
+	say "FAILED: port $dport of hub $hub still shows the dongle connected ${GONE_WAIT}s after power-off -- hub ignores PORT_POWER (switch not wired)"
 	notify "Wi-Fi power cycle failed" "The hub can't cut power to the adapter -- reboot to recover" critical
 	exit 3
 fi
 
-say "power off -- $usbdev dropped off USB after ${i}s; holding ${OFF_SECS}s"
+say "power off -- port $dport shows nothing connected after ${i}s; holding ${OFF_SECS}s"
 sleep "$OFF_SECS"
 restore
 say "power on"
 
+# Back = the dongle re-enumerated (new device number) and a fresh wlan0 exists.
 back=0
 for ((i = 0; i < BACK_WAIT; i++)); do
-	[ -e "/sys/class/net/$IF" ] && { back=1; break; }
+	newdev=$(cat "/sys/bus/usb/devices/$usbdev/devnum" 2>/dev/null)
+	[ -n "$newdev" ] && [ "$newdev" != "$olddev" ] && [ -e "/sys/class/net/$IF" ] && { back=1; break; }
 	sleep 1
 done
 if [ "$back" = 0 ]; then
-	say "FAILED: power restored but $IF not back after ${BACK_WAIT}s"
+	say "FAILED: power restored but $IF not back after ${BACK_WAIT}s (usb devnum ${olddev} -> ${newdev:-none})"
 	notify "Wi-Fi power cycle failed" "Adapter did not come back -- reboot to recover" critical
 	exit 4
 fi
-say "OK -- $IF back after ${i}s"
+say "OK -- $IF back after ${i}s (usb devnum ${olddev} -> ${newdev})"
 
 # A fresh device must not inherit a device-level autoconnect block from before
 # (same as wifi-reset).

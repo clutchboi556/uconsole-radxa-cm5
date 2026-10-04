@@ -10,12 +10,15 @@
 #
 # Only the WiFi interface of the dongle is rebound. btusb sits on the other
 # interfaces of the same USB device and is left alone, so Bluetooth survives.
-# If the rebind does not bring the interface back, fall back to de/re-authorising
-# the whole USB device -- that one DOES bounce Bluetooth.
+# If the rebind hangs in the kernel or does not bring the interface back, hand
+# over to wifi-powercycle, which cuts VBUS to the dongle -- that one DOES bounce
+# Bluetooth. (The old fallback, de/re-authorising the USB device, runs the same
+# driver teardown and hung the same way on 2026-09-30; the power cut does not:
+# verified 2026-10-04, wlan0 back about 10 s after power-on.)
 #
 # exit 0 = interface back (not necessarily associated yet)
 #      1 = not root / dongle not found   2 = another reset running
-#      3 = failed, or the kernel is stuck in the driver -- reboot needed
+#      3 = failed -- reboot needed (or wifi-powercycle's own exit code)
 #
 # wifi-reset --check   shows which USB device/interface it would rebind; no-op.
 
@@ -43,19 +46,28 @@ notify() {
 		>/dev/null 2>&1 || :
 }
 
-fail() { say "FAILED: $*"; notify "Wi-Fi reset failed" "$* -- reboot to recover" critical; exit 3; }
-
 # Write to a sysfs knob without letting a D-state write hang us forever: run
 # it in the background and give up waiting (the write itself can't be killed).
 sysfs_write() {
 	local val=$1 knob=$2 pid i
-	( echo "$val" >"$knob" ) 2>/dev/null &
+	# 9>&-: a writer stuck in D state must not keep holding the reset lock, or
+	# wifi-powercycle (same lock) would find it busy forever.
+	( echo "$val" >"$knob" ) 9>&- 2>/dev/null &
 	pid=$!
 	for ((i = 0; i < SYSCALL_WAIT; i++)); do
 		kill -0 "$pid" 2>/dev/null || { wait "$pid"; return; }
 		sleep 1
 	done
-	fail "write '$val' to $knob still blocked after ${SYSCALL_WAIT}s (kernel stuck in $DRV)"
+	say "write '$val' to $knob still blocked after ${SYSCALL_WAIT}s (kernel stuck in $DRV)"
+	return 124
+}
+
+# Last resort: cut the dongle's power. Drop our lock first; wifi-powercycle
+# takes the same one and does its own NM fix-up and notification.
+powercycle() {
+	say "$* -- power-cycling the dongle (bounces Bluetooth too)"
+	exec 9>&-
+	exec /usr/bin/wifi-powercycle
 }
 
 wait_for_if() {
@@ -97,25 +109,14 @@ fi
 
 say "start (usb=$usbdev iface=${iface:-?} by=${SUDO_USER:-${WIFI_RESET_BY:-root}})"
 
-if [ -n "$iface" ]; then
-	[ -e "/sys/bus/usb/drivers/$DRV/$iface" ] && sysfs_write "$iface" "/sys/bus/usb/drivers/$DRV/unbind"
-	sleep 1
-	sysfs_write "$iface" "/sys/bus/usb/drivers/$DRV/bind"
-	if wait_for_if; then
-		say "rebind OK -- $IF is back"
-	else
-		say "rebind did not bring $IF back -- re-authorising the whole USB device (bounces Bluetooth too)"
-		iface=""
-	fi
+[ -n "$iface" ] || powercycle "no WiFi interface to rebind"
+if [ -e "/sys/bus/usb/drivers/$DRV/$iface" ]; then
+	sysfs_write "$iface" "/sys/bus/usb/drivers/$DRV/unbind" || powercycle "unbind hung"
 fi
-
-if [ -z "$iface" ]; then
-	sysfs_write 0 "/sys/bus/usb/devices/$usbdev/authorized"
-	sleep 2
-	sysfs_write 1 "/sys/bus/usb/devices/$usbdev/authorized"
-	wait_for_if || fail "$IF did not come back after re-authorising $usbdev"
-	say "re-authorise OK -- $IF is back"
-fi
+sleep 1
+sysfs_write "$iface" "/sys/bus/usb/drivers/$DRV/bind" || powercycle "bind hung"
+wait_for_if || powercycle "rebind did not bring $IF back"
+say "rebind OK -- $IF is back"
 
 # A fresh device must not inherit a device-level autoconnect block from before
 # (see uc-repeater: `dev disconnect` blocks survive everything but this).
