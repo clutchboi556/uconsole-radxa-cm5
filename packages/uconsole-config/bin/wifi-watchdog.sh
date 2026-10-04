@@ -17,6 +17,12 @@
 # NEED is MUTE_SECS normally, FAST_SECS just after Wi-Fi is switched on -- so
 # the bar switch does a real reset when the chip is what's broken.
 # At most MAX_RESETS per hour; after that it stops and says "reboot".
+#
+# The other stuck state, caught 2026-10-03: the probe scan answers (chip fine),
+# yet NM's activations never put a single auth frame on the air for 10+ min.
+# That is wpa_supplicant, not the chip. So when the probe answers but a saved
+# network is in range at >= KNOWN_MIN% (not just bad RF at the edge of the
+# property), restart wpa_supplicant -- at most once per SUP_EVERY seconds.
 
 # Overridable so the trip logic can be exercised against a fake device and a
 # no-op reset without ever touching the real radio.
@@ -29,6 +35,8 @@ FAST_SECS=${WDOG_FAST:-30}
 PROBE_WAIT=20
 TICK=5
 MAX_RESETS=3
+KNOWN_MIN=${WDOG_KNOWN_MIN:-40}   # nmcli SIGNAL %, ~ -70 dBm
+SUP_EVERY=600
 MAXBYTES=$((1024 * 1024))
 
 stamp() { printf '%s u%.0f' "$(date '+%F %T')" "$(cut -d' ' -f1 /proc/uptime)"; }
@@ -73,7 +81,7 @@ probe() {
 eligible() {
 	[ "$(nmcli -t -f WIFI general 2>/dev/null)" = enabled ] || return 1
 	rfkill list wlan 2>/dev/null | grep -q 'blocked: yes' && return 1
-	/usr/local/bin/uc-repeater state 2>/dev/null | grep -qx up && return 1
+	/usr/bin/uc-repeater state 2>/dev/null | grep -qx up && return 1
 	# `dev disconnect` clears this -- a user who disconnected meant it.
 	# A missing wlan0 is exactly what we are here to fix, so it passes.
 	[ -e "/sys/class/net/$DEV" ] || return 0
@@ -81,6 +89,33 @@ eligible() {
 }
 
 connected() { nmcli -g GENERAL.STATE dev show "$DEV" 2>/dev/null | grep -q '^100 '; }
+
+# Is a saved network in the last scan at >= KNOWN_MIN%? Sets $best (0-100).
+known_in_range() {
+	local uuid type ssid sig s
+	local -A saved=()
+	best=0
+	while IFS=: read -r uuid type; do
+		[ "$type" = 802-11-wireless ] || continue
+		ssid=$(nmcli -g 802-11-wireless.ssid con show "$uuid" 2>/dev/null)
+		[ -n "$ssid" ] && saved[$ssid]=1
+	done < <(nmcli -t -f UUID,TYPE con show 2>/dev/null)
+	# SSID last: nmcli -t escapes ':' inside it, SIGNAL never holds one.
+	while IFS=: read -r sig s; do
+		s=${s//\\:/:}
+		[ -n "$s" ] && [ -n "${saved[$s]:-}" ] && [ "$sig" -gt "$best" ] && best=$sig
+	done < <(nmcli -t -f SIGNAL,SSID dev wifi list ifname "$DEV" --rescan no 2>/dev/null)
+	[ "$best" -ge "$KNOWN_MIN" ]
+}
+
+# NM notices the supplicant leave the bus; start it again by D-Bus activation
+# rather than waiting for NM to get round to it.
+restart_supplicant() {
+	pkill -x wpa_supplicant
+	sleep 1
+	dbus-send --system --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus \
+		org.freedesktop.DBus.StartServiceByName string:fi.w1.wpa_supplicant1 uint32:0 >/dev/null 2>&1
+}
 
 mkdir -p "$RUN"
 up >"$RUN/last-radio"
@@ -93,7 +128,7 @@ radio_listener &
 # recurses until bash segfaults (wifi-blackbox has done this on every stop).
 trap 'trap - EXIT INT TERM; kill 0' EXIT INT TERM
 
-bad_since="" need=$MUTE_SECS was_off=0 gave_up=0 resets=()
+bad_since="" need=$MUTE_SECS was_off=0 gave_up=0 resets=() last_sup=-$SUP_EVERY
 
 while sleep "$TICK"; do
 	now=$(up)
@@ -122,8 +157,15 @@ while sleep "$TICK"; do
 
 	say "radio silent ${quiet}s while unconnected -- probing with our own scan"
 	if probe; then
-		say "probe answered -- radio alive, not resetting (bad RF, not a wedge)"
 		need=$MUTE_SECS
+		if known_in_range && [ $((now - last_sup)) -ge "$SUP_EVERY" ]; then
+			say "probe answered but a saved network is at ${best}% -- restarting wpa_supplicant"
+			restart_supplicant
+			last_sup=$now
+			up >"$RUN/last-radio"
+		else
+			say "probe answered -- radio alive, not resetting (best saved network ${best}%: bad RF, not a wedge)"
+		fi
 		continue
 	fi
 
