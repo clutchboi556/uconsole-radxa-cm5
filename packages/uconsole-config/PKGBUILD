@@ -10,7 +10,7 @@
 
 pkgname=uconsole-config
 pkgver=2026.09.30
-pkgrel=5
+pkgrel=6
 pkgdesc="uConsole (Radxa CM5) system bring-up: dinit services, power, panel, Bluetooth and WiFi recovery"
 arch=('aarch64')
 url="https://github.com/clutchboi556/uconsole-radxa-cm5"
@@ -32,8 +32,18 @@ optdepends=(
 # The stock networkmanager-dinit runs NetworkManager with no log file, and its
 # only backend is syslog -- which this board does not have. Owning the service
 # file (and listing it in backup) keeps the logging edit across upgrades.
-provides=('networkmanager-dinit')
-conflicts=('networkmanager-dinit')
+#
+# ⚠ bluez-dinit TOO, AND THE init-* NAMES. This package ships its own
+#   /etc/dinit.d/bluetoothd, exactly as it ships NetworkManager, but used to
+#   declare only the latter -- so nothing knew the two overlapped. Asking pacman
+#   for bluez-dinit then either stopped on the file, or, once this package had
+#   been removed in the same transaction, installed over where it had been
+#   (2026-10-10: an installer asked for both; pacman offered to remove
+#   uconsole-config for networkmanager-dinit, took fourteen boot.d links with
+#   it, and left a box that would not have come back from a reboot). The
+#   init-* names are what the stock packages themselves provide.
+provides=('networkmanager-dinit' 'init-networkmanager' 'bluez-dinit' 'init-bluez')
+conflicts=('networkmanager-dinit' 'init-networkmanager' 'bluez-dinit' 'init-bluez')
 replaces=('networkmanager-dinit')
 install=uconsole-config.install
 options=('!strip' '!debug')
