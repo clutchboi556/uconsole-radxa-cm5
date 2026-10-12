@@ -14,7 +14,7 @@ TIMEOUT 30
 MENU TITLE ClockworkPi uConsole
 
 LABEL uconsole
-    MENU LABEL uConsole Linux 7.2.8-ARCH-uc
+    MENU LABEL uConsole Linux 7.2.10-ARCH-uc
     LINUX /Image.uclamp
     FDT /rk3588s-radxa-cm5-uconsole-nvme.dtb
     APPEND console=tty1 root=PARTUUID=@@ROOT_PARTUUID@@ rootwait rw fbcon=rotate:1

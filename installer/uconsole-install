@@ -19,7 +19,7 @@ set -uo pipefail
 # ----------------------------------------------------------------------------
 KERNEL_IMAGE="Image.uclamp"                              # /boot kernel to ship
 DTB="rk3588s-radxa-cm5-uconsole-nvme.dtb"                # superset DTB (NVMe+eth+panel+thermal)
-KVER_LABEL="7.2.8-ARCH-uc"                               # cosmetic, for the boot menu
+KVER_LABEL="7.2.10-ARCH-uc"                              # cosmetic, for the boot menu
 BOOTLOADER_START=64                                      # idbloader sector (RKNS magic)
 BOOT_PART_START=65536                                    # boot partition start (32 MiB, past U-Boot)
 BOOT_PART_MB=512                                         # boot partition size

@@ -13,7 +13,7 @@ repo alone.
 
 | | |
 |---|---|
-| Kernel base | 7.2.8 (`CONFIG_LOCALVERSION="-ARCH-uc"` → `7.2.8-ARCH-uc`) |
+| Kernel base | 7.2.10 (`CONFIG_LOCALVERSION="-ARCH-uc"` → `7.2.10-ARCH-uc`) |
 | Userland | ARMtix / Arch Linux ARM aarch64, dinit |
 | Working | display, WiFi, Bluetooth, battery + charge LED, ethernet, NVMe, GPU, reboot, poweroff |
 
@@ -105,8 +105,8 @@ Note that **no GPU driver is patched**. `panthor` is unmodified upstream; see
 Cross-compiling on an x86_64 host is the tested path.
 
 ```sh
-curl -O https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.2.8.tar.xz
-tar -xf linux-7.2.8.tar.xz && cd linux-7.2.8
+curl -O https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.2.10.tar.xz
+tar -xf linux-7.2.10.tar.xz && cd linux-7.2.10
 git apply ../packages/linux-uconsole/patches/*.patch
 cp ../packages/linux-uconsole/config .config
 export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
@@ -259,6 +259,32 @@ unchanged. `make olddefconfig` moves nothing but host-toolchain stamps.
 > (6-core RK3582 on the 8-core GIC description) in dmesg. This was also the first
 > deploy done with `installer/uconsole-kernel-deploy` rather than an ad-hoc script.
 
+### 7.2.8 → 7.2.10: no patch changes
+
+All nine patches pass `git apply` against pristine 7.2.9 and 7.2.10 unchanged. 7.2.9
+touches no file the series touches. 7.2.10 touches one, `btusb.c`, and only to add a
+Qualcomm ID to the quirk table far above 0009's anchor; 0009's two hunks still land right
+after `usb_find_common_endpoints()` and before the `BTUSB_AMP` check. No
+`arch/arm64/boot/dts` file changed in either release, and the 7.2.10 DTB is
+byte-identical to 7.2.9's.
+
+`make olddefconfig` on 7.2.10 adds one real symbol, `CONFIG_ARM64_ERRATUM_3821522`
+(a Cortex-A725 AMU counter erratum, `default y`, with the hidden
+`CONFIG_ARM64_WORKAROUND_BROKEN_AMU_CONSTCNT` it selects). It does nothing on the
+RK3588's A76/A55 cores. The rest is `CONFIG_CC_OPT_INLINE_MEMSET`, a compiler-probe
+string, the three `is not set` lines for symbols upstream removed, and host-toolchain
+stamps. The config in this repo is the one 7.2.10 generated.
+
+7.2.9 was built on 2026-10-04 with one-off scripts and ran for a week without being
+written up here. 7.2.10 went back to the recipe above from a clean clone, staged with
+`installer/uconsole-kernel-stage` and installed with `installer/uconsole-kernel-deploy`.
+
+> **Booted and verified on hardware 2026-10-11.** `7.2.10-ARCH-uc` came up on the first
+> reboot from 7.2.9: `Mali-G610 MC4 (Panfrost)` via `eglinfo` with `gpu_inject` loaded,
+> WiFi on 5200 MHz under `country US: DFS-FCC`, Bluetooth powered, battery charging,
+> patch 0009 active (`mediatek: ACL TX endpoint 0x01 -> 0x02`), NVMe root. Only the two
+> known `gic_populate_ppi_partitions` warnings in dmesg.
+
 Build to a **second** boot entry and keep the known-good kernel's `Image`, DTB and
 `/lib/modules` tree untouched. **Switch by editing `DEFAULT` in `extlinux.conf`, not
 by picking at a boot menu — there is no menu.** See the comment at the top of
@@ -274,10 +300,10 @@ Use the two scripts in `installer/`; do not improvise a `tar` line, see below.
 
 ```sh
 # on the build host, after `make Image dtbs modules` and a gpu-accel rebuild
-installer/uconsole-kernel-stage ~/linux-7.2.8 ~/out packages/uconsole-gpu-accel/gpu_inject.ko
-scp ~/out/deploy-728.tar.gz* armtix@uconsole:/tmp/
+installer/uconsole-kernel-stage ~/linux-7.2.10 ~/out packages/uconsole-gpu-accel/gpu_inject.ko
+scp ~/out/deploy-7210.tar.gz* armtix@uconsole:/tmp/
 # on the device
-sudo installer/uconsole-kernel-deploy 7.2.8 /tmp/deploy-728.tar.gz
+sudo installer/uconsole-kernel-deploy 7.2.10 /tmp/deploy-7210.tar.gz
 ```
 
 `uconsole-kernel-stage` packages `Image.TAG`, the DTB and the module tree as
