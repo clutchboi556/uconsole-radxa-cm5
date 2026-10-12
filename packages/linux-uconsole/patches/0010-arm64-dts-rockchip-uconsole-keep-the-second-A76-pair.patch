@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: clutchboi556 <116775587+clutchboi556@users.noreply.github.com>
+Date: Mon, 12 Oct 2026 00:27:57 -0500
+Subject: [PATCH 10/10] arm64: dts: rockchip: uconsole: keep the second A76 pair on
+ RK3582
+
+An RK3582 (Radxa CM5 Lite) is an RK3588S whose OTP records which blocks
+failed test.  Vendor U-Boot edits the device tree to match, and for the big
+cores its policy is:
+
+    1. both of cores within the same cluster should be normal, otherwise
+       remove both of them.
+    2. if core4~7 are all normal, remove core6 and core7 anyway.
+
+So on a unit with four good Cortex-A76 cores the kernel is still handed two.
+That the second pair is alive on such a unit was shown earlier by starting
+each core through PSCI CPU_ON on a stub that wrote a magic word and powered
+itself off.
+
+fdt_rm_cpu() finds a core to delete through its cpu-map cluster, and gives up
+on the whole loop when the cluster is missing:
+
+    cluster = fdt_path_offset(blob, "/cpus/cpu-map/cluster2");
+    if (cluster < 0)
+            return;
+
+Drop cluster2 and describe cpu_b2/cpu_b3 as core2/core3 of cluster1.  U-Boot
+then removes nothing under rule 2, and all eight CPU nodes reach the kernel.
+
+Also list the pair as core4/core5 of cluster0.  On a unit where core 4 or 5
+is bad, U-Boot deletes cpu@400/cpu@500 and then cluster1 whole, which would
+leave cpu@600/cpu@700 outside cpu-map; parse_dt_topology() rejects a map that
+does not cover every possible CPU, and the capacities parsed from it are lost
+with it.  parse_core() does not object to a CPU listed twice and the later
+entry wins, so cluster1 decides whenever it exists.
+
+Replaying the vendor fixup offline against this DTB for each mask gives:
+
+    mask 0x00, 0x40, 0xc0   8 CPU nodes, cluster0 + cluster1 intact
+    mask 0x10, 0x30         cpu@0-300 + cpu@600/700, all six in cluster0
+
+The cost is that U-Boot no longer filters a cluster2 that really is bad.
+Boot with maxcpus=6, which leaves cpu6/cpu7 present and offline, and let
+bigcores-guard (uconsole-config) read the OTP and test the cores before it
+brings them online.
+
+No phandle outside the four big-core nodes changes, so the literal phandles
+in uconsole-gpu-accel's overlay still hold.
+---
+ .../rockchip/rk3588s-radxa-cm5-uconsole.dts   | 44 +++++++++++++++++++
+ 1 file changed, 44 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/rockchip/rk3588s-radxa-cm5-uconsole.dts b/arch/arm64/boot/dts/rockchip/rk3588s-radxa-cm5-uconsole.dts
+index 555b0ca..1be83f6 100644
+--- a/arch/arm64/boot/dts/rockchip/rk3588s-radxa-cm5-uconsole.dts
++++ b/arch/arm64/boot/dts/rockchip/rk3588s-radxa-cm5-uconsole.dts
+@@ -369,3 +369,47 @@
+ 		ftrace-size = <0x0>;
+ 	};
+ };
++
++/*
++ * Keep all four Cortex-A76 cores on a CM5 Lite (RK3582).
++ *
++ * Vendor U-Boot removes cpu@600/cpu@700 on every RK3582 whose OTP marks all
++ * four big cores good ("remove core6 and core7 anyway"), and it reaches them
++ * only through /cpus/cpu-map/cluster2: with no cluster2 its loop returns
++ * before deleting anything. So the second pair is described in cluster1
++ * instead, and both CPU nodes reach the kernel.
++ *
++ * The pair is listed in cluster0 as well. On a unit whose OTP marks core 4 or
++ * 5 bad, U-Boot deletes cluster1 whole; the cluster0 entries then keep cpu-map
++ * covering every remaining CPU, without which the kernel discards the topology
++ * and the capacities with it. Where cluster1 survives it is parsed second and
++ * wins.
++ *
++ * U-Boot no longer filters a genuinely bad cluster2, so boot with maxcpus=6
++ * and let bigcores-guard check the OTP before it brings the pair online.
++ */
++/ {
++	cpus {
++		cpu-map {
++			/delete-node/ cluster2;
++
++			cluster0 {
++				core4 {
++					cpu = <&cpu_b2>;
++				};
++				core5 {
++					cpu = <&cpu_b3>;
++				};
++			};
++
++			cluster1 {
++				core2 {
++					cpu = <&cpu_b2>;
++				};
++				core3 {
++					cpu = <&cpu_b3>;
++				};
++			};
++		};
++	};
++};

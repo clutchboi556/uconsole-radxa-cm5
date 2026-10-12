@@ -1,0 +1,6 @@
+type            = scripted
+command         = /usr/bin/bigcores-guard
+logfile         = /var/log/dinit/bigcores.log
+depends-on      = udevd
+after           = gpu-accel
+restart         = false

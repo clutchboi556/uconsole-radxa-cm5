@@ -9,9 +9,9 @@
 #   panel-autorecover, root-ro   on demand / placeholder
 _boot_services="NetworkManager wifi-regdom wifi-blackbox wifi-watchdog
   uconsole-power zram-swap eth-restore kbd-backlight-follow
-  bluetooth-mt7961 bluetoothd keyd uc-repeater-restore"
+  bluetooth-mt7961 bluetoothd keyd uc-repeater-restore bigcores"
 
-_all_services="bluetoothd bluetooth-mt7961 clock-step eth-restore gpu-accel
+_all_services="bigcores bluetoothd bluetooth-mt7961 clock-step eth-restore gpu-accel
   kbd-backlight-follow keyd NetworkManager network-online panel-autorecover
   root-ro uc-repeater-restore uconsole-power watchdog-pet wifi-blackbox
   wifi-regdom wifi-watchdog zram-swap"

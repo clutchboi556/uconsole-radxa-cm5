@@ -72,5 +72,6 @@ make KDIR=/path/to/linux-7.2.10 \
 Vendor U-Boot (`rknext-2017.09`) could be patched to skip the RK3582 fixup,
 making the node native. Rejected because it requires rebuilding and reflashing
 TPL/SPL/TF-A per unit, which is worse for distribution than a drop-in module.
-It would also restore `cpu@600/700` — and only the *GPU* silicon has been
-verified good on this bin, not those two A76 cores.
+It would also restore `cpu@600/700` unconditionally, including on a unit whose OTP
+marks them bad; the kernel series restores them with a check instead (patch 0010 and
+`bigcores-guard`).

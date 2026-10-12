@@ -22,7 +22,9 @@
 # WiFi power_save is likewise dropped: unmeasurable, and it costs latency.
 
 AC_SYS=/sys/class/power_supply/axp22x-ac/online
-BIG=/sys/devices/system/cpu/cpufreq/policy4    # 2x Cortex-A76
+# The Cortex-A76 pairs: policy4, plus policy6 once bigcores-guard has started
+# the second pair. cpu0-3 are always the A55s.
+BIG="/sys/devices/system/cpu/cpufreq/policy[4-7]"
 BIG_MAX_AC=2400000
 BIG_MAX_BATT=1800000
 
@@ -42,9 +44,13 @@ if [ "$AC" = "0" ]; then
     # collapse the rail hard enough to drop the keyboard's USB and wedge the AXP
     # over I2C, recoverable only by a warm reboot (see [[uconsole-load-brownout]]).
     # Capping peak big-core draw is cheap insurance against that.
-    echo "$BIG_MAX_BATT" > "$BIG/scaling_max_freq" 2>/dev/null
+    for p in $BIG; do
+        echo "$BIG_MAX_BATT" > "$p/scaling_max_freq" 2>/dev/null
+    done
 else
     # ---- ON AC ----
-    echo "$BIG_MAX_AC" > "$BIG/scaling_max_freq" 2>/dev/null
+    for p in $BIG; do
+        echo "$BIG_MAX_AC" > "$p/scaling_max_freq" 2>/dev/null
+    done
 fi
 exit 0

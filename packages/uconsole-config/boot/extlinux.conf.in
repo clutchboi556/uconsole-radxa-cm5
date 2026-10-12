@@ -9,6 +9,10 @@
 #      console is the ttyS2 UART header. Even with PROMPT 1 the menu is serial
 #      only, and the panel stays dark until the kernel's DRM driver lights it.
 # To switch kernels, edit DEFAULT and reboot.
+#
+# maxcpus=6 holds the second Cortex-A76 pair offline through boot; the bigcores
+# service starts it once the OTP and a self-test say it is good. Without
+# maxcpus= the kernel starts all eight itself, with no check and no way back.
 DEFAULT uconsole
 TIMEOUT 30
 MENU TITLE ClockworkPi uConsole
@@ -17,4 +21,4 @@ LABEL uconsole
     MENU LABEL uConsole Linux 7.2.10-ARCH-uc
     LINUX /Image.uclamp
     FDT /rk3588s-radxa-cm5-uconsole-nvme.dtb
-    APPEND console=tty1 root=PARTUUID=@@ROOT_PARTUUID@@ rootwait rw fbcon=rotate:1
+    APPEND console=tty1 root=PARTUUID=@@ROOT_PARTUUID@@ rootwait rw fbcon=rotate:1 maxcpus=6

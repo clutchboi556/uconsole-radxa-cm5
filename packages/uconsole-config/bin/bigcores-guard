@@ -1,0 +1,152 @@
+#!/bin/sh
+# bigcores-guard - bring the second Cortex-A76 pair online on a Radxa CM5 Lite.
+#
+# An RK3582 is an RK3588S whose OTP says which big cores failed test. Vendor
+# U-Boot drops a failed pair from the device tree, and when all four passed it
+# drops cpu@600/cpu@700 anyway. The uConsole DTB (patch 0010) is laid out so
+# that neither removal happens, which leaves the judgement to this script: the
+# kernel boots with maxcpus=6, the spare pair sits present but offline, and
+# here it is started only if the OTP calls it good and it then computes
+# correctly. Anything short of that and the box simply stays on six cores.
+#
+# LOOP-SAFE, same scheme as gpu-accel-guard: an 'attempt' marker is synced to
+# disk before the first core is started and cleared only once the self-test has
+# returned. If the box hangs or resets in between, the marker survives to the
+# next boot and the pair is left offline for good.
+# Re-enable by: rm /var/lib/bigcores/{disabled,attempt}
+#
+# Kernel command line:
+#   bigcores=off     leave the pair offline this boot
+#   bigcores=force   start it even when the OTP cannot be read (never when the
+#                    OTP marks it bad)
+set -u
+
+STATE=/var/lib/bigcores
+ATTEMPT="$STATE/attempt"
+DISABLED="$STATE/disabled"
+CPUS=/sys/devices/system/cpu
+NVMEM=/sys/bus/nvmem/devices/rockchip-otp0/nvmem
+CHIP_ID_OFF=2		# OTP bytes 2-3: 35 82 = RK3582, 35 88 = RK3588(S)
+IP_STATE_OFF=29		# OTP byte 29: bit n set = core n failed test
+log() { echo "bigcores-guard: $*"; }
+
+mkdir -p "$STATE"
+
+# 1. explicit opt-out
+if grep -qw 'bigcores=off' /proc/cmdline 2>/dev/null; then
+	log "disabled via kernel cmdline (bigcores=off)"; exit 0
+fi
+
+# 2. which cores are present but not running? None means there is nothing to
+#    do: a DTB without patch 0010, a boot without maxcpus=, or a unit whose bad
+#    pair U-Boot removed.
+OFFLINE=""
+for d in "$CPUS"/cpu[0-9]*; do
+	[ "$(cat "$d/online" 2>/dev/null)" = 0 ] && OFFLINE="$OFFLINE ${d##*/cpu}"
+done
+if [ -z "$OFFLINE" ]; then
+	log "no offline cores ($(cat "$CPUS/online") online) -> nothing to do"; exit 0
+fi
+
+# 3. permanent disable marker
+if [ -e "$DISABLED" ]; then
+	log "disabled ($DISABLED: $(cat "$DISABLED")) -> leaving cpu$OFFLINE offline"; exit 0
+fi
+
+# 4. loop-breaker: an attempt marker left over from a previous boot means that
+#    boot started the cores and never reached cleanup.
+if [ -e "$ATTEMPT" ]; then
+	log "previous bring-up did not complete -> disabling"
+	echo "bring-up did not complete on an earlier boot" > "$DISABLED"; sync
+	rm -f "$ATTEMPT"; sync
+	exit 0
+fi
+
+# 5. what does the OTP say? The chip ID is read first, as the check that the
+#    offsets mean what we think they mean.
+otp_byte() { od -An -tu1 -j"$1" -N1 "$NVMEM" 2>/dev/null | tr -d ' '; }
+modprobe nvmem-rockchip-otp 2>/dev/null || true
+i=0
+while [ ! -r "$NVMEM" ] && [ "$i" -lt 5 ]; do i=$((i + 1)); sleep 1; done
+ID_HI=$(otp_byte "$CHIP_ID_OFF"); ID_LO=$(otp_byte $((CHIP_ID_OFF + 1)))
+BAD=""
+case "${ID_HI:-x}.${ID_LO:-x}" in
+53.130|53.131)	BAD=$(otp_byte "$IP_STATE_OFF") ;;	# RK3582 / RK3583
+53.136)		BAD=0 ;;				# RK3588(S): nothing is binned
+esac
+if [ -z "$BAD" ]; then
+	if grep -qw 'bigcores=force' /proc/cmdline 2>/dev/null; then
+		log "OTP unreadable (chip id '${ID_HI:-}' '${ID_LO:-}'), bigcores=force -> continuing"
+		BAD=0
+	else
+		log "OTP unreadable (chip id '${ID_HI:-}' '${ID_LO:-}') -> leaving cpu$OFFLINE offline"
+		exit 0
+	fi
+fi
+log "OTP chip id ${ID_HI:-?}/${ID_LO:-?}, bad-core mask $BAD"
+
+# A big core is only trusted if both cores of its pair passed, which is the
+# rule U-Boot applies. The core number is Aff1 of the MPIDR in the CPU node.
+WANT=""
+for c in $OFFLINE; do
+	set -- $(od -An -tu1 -v "$CPUS/cpu$c/of_node/reg" 2>/dev/null)
+	[ $# -ge 2 ] || { log "cpu$c: no reg in its device-tree node -> skipping"; continue; }
+	shift $(($# - 2)); core=$1
+	if [ "$core" -ge 4 ] && [ $(( (BAD >> (core & 6)) & 3 )) -ne 0 ]; then
+		log "cpu$c (core $core): OTP marks its pair bad -> leaving offline"
+		continue
+	fi
+	WANT="$WANT $c"
+done
+[ -n "$WANT" ] || exit 0
+
+# 6. mark the attempt (persist BEFORE the first core starts), then start them.
+: > "$ATTEMPT"; sync
+UP=""
+for c in $WANT; do
+	if echo 1 > "$CPUS/cpu$c/online" 2>/dev/null; then
+		UP="$UP $c"
+	else
+		log "cpu$c did not come online"
+	fi
+done
+
+# 7. a core that starts is not yet a core that works. Each one compresses and
+#    hashes the same data, all of them at once so their shared rail is loaded,
+#    with the cluster held at its top operating point; the answer must match
+#    one from a core that has been running since boot.
+FAIL=""
+if [ -n "$UP" ]; then
+	DATA=$(mktemp /run/bigcores.XXXXXX)
+	head -c 6291456 /dev/urandom > "$DATA"
+	head -c 2097152 /dev/zero >> "$DATA"
+	crunch() { timeout 120 taskset -c "$1" sh -c 'xz -T1 -1 -c "$0" | sha256sum' "$DATA" 2>/dev/null; }
+	for c in $UP; do
+		echo performance > "$CPUS/cpu$c/cpufreq/scaling_governor" 2>/dev/null
+	done
+	REF=$(crunch "$(cut -d, -f1 "$CPUS/online" | cut -d- -f1)")
+	for round in 1 2; do
+		for c in $UP; do crunch "$c" > "$DATA.$c" & done
+		wait
+		for c in $UP; do
+			[ -n "$REF" ] && [ "$(cat "$DATA.$c")" = "$REF" ] && continue
+			case "$FAIL " in *" $c "*) ;; *) FAIL="$FAIL $c" ;; esac
+		done
+	done
+	rm -f "$DATA" "$DATA".*
+fi
+
+if [ -n "$FAIL" ]; then
+	log "self-test FAILED on cpu$FAIL -> taking cpu$UP offline and disabling"
+	for c in $UP; do echo 0 > "$CPUS/cpu$c/online" 2>/dev/null; done
+	echo "self-test mismatch on cpu$FAIL" > "$DISABLED"
+elif [ -n "$UP" ]; then
+	log "cpu$UP online and verified -> $(cat "$CPUS/online") online"
+else
+	log "no core came online -> staying on $(cat "$CPUS/online")"
+fi
+rm -f "$ATTEMPT"; sync
+
+# The new cpufreq policy came up with the default governor and no battery cap.
+[ -x /usr/bin/uconsole-power-profile.sh ] && /usr/bin/uconsole-power-profile.sh
+exit 0

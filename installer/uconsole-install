@@ -120,7 +120,7 @@ LABEL uconsole
     MENU LABEL uConsole Linux ${KVER_LABEL}
     LINUX /${KERNEL_IMAGE}
     FDT /${DTB}
-    APPEND console=tty1 root=PARTUUID=${rpu} rootwait rw fbcon=rotate:1
+    APPEND console=tty1 root=PARTUUID=${rpu} rootwait rw fbcon=rotate:1 maxcpus=6
 EOF
 }
 

@@ -38,9 +38,9 @@ rules by path, so an old path just asks for a password.
 
 ## Services
 
-A dinit service is enabled by a symlink in `/etc/dinit.d/boot.d/`. Twelve of these
+A dinit service is enabled by a symlink in `/etc/dinit.d/boot.d/`. Thirteen of these
 are boot-enabled on the reference device, and the package's first install enables
-the same twelve. `gpu-accel` is also enabled there, but its guard ships with
+the same thirteen. `gpu-accel` is also enabled there, but its guard ships with
 `uconsole-gpu-accel`. The rest are on-demand.
 
 | Service | Purpose |
@@ -50,6 +50,7 @@ the same twelve. `gpu-accel` is also enabled there, but its guard ships with
 | `bluetooth-mt7961` | Loads `btmtk`/`btusb` **after** boot settles (see below) |
 | `bluetoothd` | BlueZ, depends on the above |
 | `gpu-accel` | Runs the `uconsole-gpu-accel` guard — restores the GPU on a CM5 Lite |
+| `bigcores` | Runs `bigcores-guard` — starts the second A76 pair on a CM5 Lite if the OTP and a self-test pass it. Needs `maxcpus=6` and kernel patch 0010 |
 | `kbd-backlight-follow` | Mirrors display power onto the keyboard backlight over raw HID |
 | `keyd` | Key remapping — provides the Moonlight chords (hold A + letter) |
 | `eth-restore` | Restores the wired-ethernet on/off state across reboots |

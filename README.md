@@ -24,13 +24,51 @@ Both are supported by the **same kernel, same DTB, same packages**.
 | | CM5 | CM5 Lite |
 |---|---|---|
 | SoC | RK3588S / S2 | RK3582 (downbin) |
-| CPU cores | 8 | 6 — vendor U-Boot strips `cpu@600/700` |
+| CPU cores | 8 | 8 where the OTP passes all four A76 cores, else 6 — see [The second A76 pair](#the-second-a76-pair-on-a-cm5-lite) |
 | `gpu@fb000000` | present | **deleted by vendor U-Boot at boot** |
 | GPU | binds natively | restored by `uconsole-gpu-accel` |
 
 The variant split is handled by vendor U-Boot *before* the kernel starts, so no
 device-tree or kernel-source difference is needed. `uconsole-gpu-accel` detects which
 board it is on at runtime and acts accordingly.
+
+### The second A76 pair on a CM5 Lite
+
+An RK3582 is an RK3588S with an OTP record of which blocks failed test. For the big
+cores, vendor U-Boot removes a pair if either of its cores is marked bad — and if all
+four are good, it removes `cpu@600/700` anyway. A Lite with four working A76 cores
+therefore boots with two.
+
+Three pieces put them back, each of which falls back to six cores by itself:
+
+| Piece | What it does | If it does not work |
+|---|---|---|
+| Patch 0010 | Lays `cpu-map` out so U-Boot's removal finds nothing to remove | A U-Boot that strips some other way leaves six cores, as before |
+| `maxcpus=6` | Keeps `cpu6`/`cpu7` present but offline through boot | Without it the kernel starts all eight unchecked |
+| `bigcores-guard` | Reads the OTP, starts the pair, and makes each core compress and hash the same data as a known-good core | Marked bad, failed to start, or wrong answer: left offline |
+
+The guard also carries the same try-once marker as `gpu-accel-guard`: a boot that
+dies between starting the cores and finishing the self-test leaves the pair offline
+on every boot after it.
+
+- Skip for one boot: `bigcores=off` on the kernel command line
+- Re-enable after a self-disable: `rm /var/lib/bigcores/{disabled,attempt}`
+- Log: `/var/log/dinit/bigcores.log`
+
+The guard needs `CONFIG_NVMEM_ROCKCHIP_OTP` to read the OTP. With no OTP it leaves the
+pair offline, unless told `bigcores=force`.
+
+Four A76 cores draw more than two. On battery `uconsole-power-profile.sh` caps every
+A76 policy at 1.8 GHz, but the peak is still higher than it was, on a board whose
+peripheral rail is known to brown out under sustained load.
+
+> **Booted and verified on hardware 2026-10-12**, on a CM5 Lite running `7.2.10-ARCH-uc`.
+> The kernel brought up six CPUs and the guard started `cpu6`/`cpu7` 3.7 s into boot:
+> `nproc` 8, both at capacity 1024 in the same cluster as `cpu4`/`cpu5`, their own
+> `cpufreq-dt` policy reaching 2.4 GHz, and a pinned compress-and-hash on each matching
+> `cpu0` and `cpu4` in the same time as `cpu4`. The GPU still binds, and the two
+> `gic_populate_ppi_partitions` warnings are gone, since `ppi-partitions` no longer
+> points at deleted nodes. Run on AC; four A76 cores on battery are not yet exercised.
 
 eMMC is an independent order option on **both** variants — do not assume it is present.
 
@@ -45,7 +83,7 @@ this board, for three unrelated reasons.
 
 ```
 packages/linux-uconsole/
-  patches/            9-patch series, applied in order
+  patches/            10-patch series, applied in order
   config              kernel .config
 packages/uconsole-gpu-accel/
   gpu_inject.c        runtime DT overlay — Lite only, no-ops on full CM5
@@ -88,6 +126,10 @@ kills the SoC before the AXP221 handler can cut the rails.
 | 0007 | `axp20x_battery` — AXP221 charge path and CHGLED, so charging works and the charge light lights |
 | 0009 | `btusb` — bind the correct ACL bulk-OUT endpoint on the MT7961, without which Bluetooth transmits no data at all |
 
+| Patch | What |
+|---|---|
+| 0010 | Carrier device tree — `cpu-map` laid out so vendor U-Boot's RK3582 fixup leaves all four A76 cores in place. See [The second A76 pair](#the-second-a76-pair-on-a-cm5-lite) |
+
 Patch 0009 is not uConsole-specific. The MT7961/MT7921AU USB combo part exposes two
 bulk-OUT endpoints and puts the wrong one first in descriptor order, so
 `usb_find_common_endpoints()` — first-match-wins — hands btusb endpoint `0x01`, which is
@@ -123,6 +165,8 @@ make -j$(nproc) Image dtbs modules
 - `CONFIG_PHY_ROCKCHIP_NANENG_COMBO_PHY=y` — **must be built in, not a module.** As a
   module the PHY is unreachable when the kernel mounts root and an NVMe-root install
   will not boot. This is not hypothetical; it is what broke the first NVMe install.
+- `CONFIG_NVMEM_ROCKCHIP_OTP=m` — `bigcores-guard` reads the RK3582 bad-core mask
+  through it. Without it the second A76 pair stays offline on every board.
 - `CONFIG_FW_LOADER_COMPRESS_ZSTD=y` — distributions ship both the Mali CSF firmware and
   the MT7961 Bluetooth firmware as `.zst` only. Without this symbol both fail to load and
   have to be decompressed by hand.

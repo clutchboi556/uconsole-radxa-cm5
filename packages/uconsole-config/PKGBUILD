@@ -10,7 +10,7 @@
 
 pkgname=uconsole-config
 pkgver=2026.09.30
-pkgrel=6
+pkgrel=7
 pkgdesc="uConsole (Radxa CM5) system bring-up: dinit services, power, panel, Bluetooth and WiFi recovery"
 arch=('aarch64')
 url="https://github.com/clutchboi556/uconsole-radxa-cm5"
@@ -48,7 +48,7 @@ replaces=('networkmanager-dinit')
 install=uconsole-config.install
 options=('!strip' '!debug')
 
-_etc_dinit=(bluetoothd bluetooth-mt7961 clock-step eth-restore gpu-accel
+_etc_dinit=(bigcores bluetoothd bluetooth-mt7961 clock-step eth-restore gpu-accel
   kbd-backlight-follow keyd NetworkManager network-online panel-autorecover
   root-ro uc-repeater-restore uconsole-power watchdog-pet wifi-blackbox
   wifi-regdom wifi-watchdog zram-swap)
