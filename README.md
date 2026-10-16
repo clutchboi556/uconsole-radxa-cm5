@@ -13,7 +13,7 @@ repo alone.
 
 | | |
 |---|---|
-| Kernel base | 7.2.10 (`CONFIG_LOCALVERSION="-ARCH-uc"` → `7.2.10-ARCH-uc`) |
+| Kernel base | 7.2.11 (`CONFIG_LOCALVERSION="-ARCH-uc"` → `7.2.11-ARCH-uc`) |
 | Userland | ARMtix / Arch Linux ARM aarch64, dinit |
 | Working | display, WiFi, Bluetooth, battery + charge LED, ethernet, NVMe, GPU, reboot, poweroff |
 
@@ -147,8 +147,8 @@ Note that **no GPU driver is patched**. `panthor` is unmodified upstream; see
 Cross-compiling on an x86_64 host is the tested path.
 
 ```sh
-curl -O https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.2.10.tar.xz
-tar -xf linux-7.2.10.tar.xz && cd linux-7.2.10
+curl -O https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.2.11.tar.xz
+tar -xf linux-7.2.11.tar.xz && cd linux-7.2.11
 git apply ../packages/linux-uconsole/patches/*.patch
 cp ../packages/linux-uconsole/config .config
 export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
@@ -329,6 +329,27 @@ written up here. 7.2.10 went back to the recipe above from a clean clone, staged
 > patch 0009 active (`mediatek: ACL TX endpoint 0x01 -> 0x02`), NVMe root. Only the two
 > known `gic_populate_ppi_partitions` warnings in dmesg.
 
+### 7.2.10 → 7.2.11: no patch changes, new build host
+
+All ten patches apply with `git apply` against pristine 7.2.11 (0010 only on top of 0003,
+whose DTS it edits). 7.2.11 changes no file the series touches and no `arch/arm64/boot/dts`
+file, and the DTB is byte-identical to the 7.2.10 one that carries 0010. `make olddefconfig`
+moves only the version comment. Two upstream changes near this board were read:
+`rockchip/pm-domains.c` now fails a power domain on a clock lookup error other than
+`-ENOENT` instead of stopping silently (no such error on this board), and panthor gains a
+queue-count bound check.
+
+The build host is now an x86_64 Artix workstation instead of the earlier one. Its
+`aarch64-linux-gnu-gcc 16.1.0` matches the config's `CONFIG_CC_VERSION_TEXT`, so not even
+the toolchain stamps moved. `CONFIG_NVMEM_ROCKCHIP_OTP=m` is built in-tree from this release
+on; 7.2.10's copy was built out of tree.
+
+> **Booted and verified on hardware 2026-10-15.** `7.2.11-ARCH-uc` on a CM5 Lite, through
+> an ordinary reboot from 7.2.10: `nproc` 8 with `cpu6`/`cpu7` started by the guard (capacity
+> 1024, cluster 1, shared 2.4 GHz policy), `Mali-G610 MC4 (Panfrost)` via `eglinfo` with
+> `gpu_inject` and `nvmem_rockchip_otp` loaded, WiFi on 5300 MHz under `country US: DFS-FCC`,
+> Bluetooth powered, battery charging, patch 0009 active, NVMe root.
+
 Build to a **second** boot entry and keep the known-good kernel's `Image`, DTB and
 `/lib/modules` tree untouched. **Switch by editing `DEFAULT` in `extlinux.conf`, not
 by picking at a boot menu — there is no menu.** See the comment at the top of
@@ -344,10 +365,10 @@ Use the two scripts in `installer/`; do not improvise a `tar` line, see below.
 
 ```sh
 # on the build host, after `make Image dtbs modules` and a gpu-accel rebuild
-installer/uconsole-kernel-stage ~/linux-7.2.10 ~/out packages/uconsole-gpu-accel/gpu_inject.ko
-scp ~/out/deploy-7210.tar.gz* armtix@uconsole:/tmp/
+installer/uconsole-kernel-stage ~/linux-7.2.11 ~/out packages/uconsole-gpu-accel/gpu_inject.ko
+scp ~/out/deploy-7211.tar.gz* armtix@uconsole:/tmp/
 # on the device
-sudo installer/uconsole-kernel-deploy 7.2.10 /tmp/deploy-7210.tar.gz
+sudo installer/uconsole-kernel-deploy 7.2.11 /tmp/deploy-7211.tar.gz
 ```
 
 `uconsole-kernel-stage` packages `Image.TAG`, the DTB and the module tree as
