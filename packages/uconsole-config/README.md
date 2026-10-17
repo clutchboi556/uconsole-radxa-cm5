@@ -101,7 +101,7 @@ this failing means no package management.
 | `wifi-regdom` | `iw reg reload` then `iw reg set US`, once a wiphy exists |
 | `wifi-reset` | Re-initialises the MT7961 without a reboot. Invoked via NOPASSWD sudo |
 | `wifi-watchdog.sh` | Detects a mute radio and calls `wifi-reset` |
-| `wifi-powercycle` | Cuts and restores VBUS to the dongle (hub 1-1.4) for a wedge `wifi-reset` can't clear. Run by hand as root; not yet proven on hardware |
+| `wifi-powercycle` | Cuts and restores VBUS to the dongle (hub 1-1.4) for a wedge `wifi-reset` can't clear. First step of `wifi-reset`; proven 2026-10-04 |
 | `wifi-blackbox.sh` | Logs NM state, `iw` events and the autoconnect trap state |
 | `uc-repeater` | Single-radio WiFi repeater (`up`/`down`/`toggle`/`status`). Invoked via NOPASSWD sudo |
 
@@ -136,19 +136,21 @@ on/off switch cannot fix this: `nmcli radio wifi off/on` only takes the
 interface down and up, and never resets the chip or reloads its firmware.
 Only a reboot did.
 
-- `wifi-reset` rebinds only the `mt7921u` interface of the dongle, which re-runs
-  probe and re-downloads the firmware. `btusb` owns the dongle's other
-  interfaces, so Bluetooth survives. If `wlan0` does not come back, it falls back
-  to de- and re-authorising the whole USB device, which does bounce Bluetooth.
-  Sysfs writes are backgrounded so an unbind stuck in the kernel cannot hang it
-  (exit 3 = reboot needed). `wifi-reset --check` shows what it would rebind
-  without touching anything.
+- `wifi-reset` power-cycles the dongle first via `wifi-powercycle` (bounces
+  Bluetooth too). Only if the power can't be cut does it fall back to rebinding
+  the `mt7921u` interface. On a wedged chip that unbind hangs in the kernel
+  (2026-09-30, 2026-10-16), and a hung unbind keeps the USB device locked, so a
+  power cut afterwards can't bring it back either. Exit 3 = reboot needed.
+  `wifi-reset --check` shows the device without touching anything.
 - `wifi-watchdog` runs it automatically when **all** of these hold: not connected,
   WiFi enabled, not rfkilled, device autoconnect on, repeater down, no radio event
   for 180 s (30 s right after WiFi is switched on), **and** a scan it triggers
   itself gets no answer within 20 s. That last probe is what separates a wedged
-  chip from a healthy one that is simply out of range. At most 3 resets an hour,
-  then a notification to reboot.
+  chip from a healthy one that is simply out of range. It also treats the chip as
+  stuck when the probe answers but NM keeps trying and not one auth/assoc frame
+  goes out for 180 s, whatever the signal: wpa_supplicant restart first, chip
+  reset if auth stays silent (2026-10-16). At most 3 resets an hour, then a
+  notification to reboot.
 - The omarchy-artix network panel shows a reset button when `wifi-reset` is
   installed (omarchy-artix patch 0024).
 

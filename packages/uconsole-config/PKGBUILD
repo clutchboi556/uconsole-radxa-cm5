@@ -10,7 +10,7 @@
 
 pkgname=uconsole-config
 pkgver=2026.09.30
-pkgrel=7
+pkgrel=8
 pkgdesc="uConsole (Radxa CM5) system bring-up: dinit services, power, panel, Bluetooth and WiFi recovery"
 arch=('aarch64')
 url="https://github.com/clutchboi556/uconsole-radxa-cm5"

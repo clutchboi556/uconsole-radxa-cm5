@@ -23,6 +23,13 @@
 # That is wpa_supplicant, not the chip. So when the probe answers but a saved
 # network is in range at >= KNOWN_MIN% (not just bad RF at the edge of the
 # property), restart wpa_supplicant -- at most once per SUP_EVERY seconds.
+#
+# Caught 2026-10-16: probe answered, best saved network only 30%, so the rule
+# above read it as bad RF and did nothing for 10 min -- yet NM was activating
+# all along and not one auth frame went out (a weak AP still gets auth attempts
+# that time out). The chip was wedged: its unbind hung. So "NM trying, zero
+# auth/assoc events for NEED s" counts as stuck whatever the signal: restart
+# wpa_supplicant first, and if auth is still silent after that, reset the chip.
 
 # Overridable so the trip logic can be exercised against a fake device and a
 # no-op reset without ever touching the real radio.
@@ -57,12 +64,24 @@ radio_listener() {
 			case $line in
 			*scan*|*auth*|*assoc*|*connected*|*"new station"*) up >"$RUN/last-radio" ;;
 			esac
+			case $line in
+			*auth*|*assoc*|*connected*) up >"$RUN/last-auth" ;;
+			esac
 		done
 		sleep 2
 	done
 }
 
 last_radio() { cat "$RUN/last-radio" 2>/dev/null || echo 0; }
+last_auth() { cat "$RUN/last-auth" 2>/dev/null || echo 0; }
+
+# NM is actively trying to connect (device states 40-90: prepare..secondaries).
+trying() {
+	local st
+	st=$(nmcli -g GENERAL.STATE dev show "$DEV" 2>/dev/null)
+	st=${st%% *}
+	[ -n "$st" ] && [ "$st" -ge 40 ] && [ "$st" -le 90 ]
+}
 
 # Ask the chip to scan and see whether it answers. A refusal (EBUSY) is fine if
 # a scan really is running -- that scan still finishes within ~8 s and stamps
@@ -119,6 +138,7 @@ restart_supplicant() {
 
 mkdir -p "$RUN"
 up >"$RUN/last-radio"
+up >"$RUN/last-auth"
 if [ "$(stat -c %s "$LOG" 2>/dev/null || echo 0)" -gt "$MAXBYTES" ]; then
 	tail -n 2000 "$LOG" >"$LOG.trim" && cat "$LOG.trim" >"$LOG"; rm -f "$LOG.trim"
 fi
@@ -128,7 +148,7 @@ radio_listener &
 # recurses until bash segfaults (wifi-blackbox has done this on every stop).
 trap 'trap - EXIT INT TERM; kill 0' EXIT INT TERM
 
-bad_since="" need=$MUTE_SECS was_off=0 gave_up=0 resets=() last_sup=-$SUP_EVERY
+bad_since="" need=$MUTE_SECS was_off=0 gave_up=0 resets=() last_sup=-$SUP_EVERY last_try=-99999
 
 while sleep "$TICK"; do
 	now=$(up)
@@ -150,6 +170,7 @@ while sleep "$TICK"; do
 		say "Wi-Fi switched on -- expecting radio activity within ${FAST_SECS}s"
 	fi
 	[ -n "$bad_since" ] || { bad_since=$now; say "not connected -- watching"; }
+	trying && last_try=$now
 
 	quiet=$((now - $(last_radio)))
 	[ $((now - bad_since)) -ge "$need" ] && [ "$quiet" -ge "$need" ] || continue
@@ -158,15 +179,27 @@ while sleep "$TICK"; do
 	say "radio silent ${quiet}s while unconnected -- probing with our own scan"
 	if probe; then
 		need=$MUTE_SECS
-		if known_in_range && [ $((now - last_sup)) -ge "$SUP_EVERY" ]; then
+		authq=$((now - $(last_auth)))
+		if [ $((now - last_try)) -lt "$MUTE_SECS" ] && [ "$authq" -ge "$MUTE_SECS" ]; then
+			if [ $((now - last_sup)) -ge "$SUP_EVERY" ]; then
+				say "probe answered but NM is trying and no auth frame in ${authq}s -- restarting wpa_supplicant"
+				restart_supplicant
+				last_sup=$now
+				up >"$RUN/last-radio"
+				continue
+			fi
+			say "still no auth frame ${authq}s after restarting wpa_supplicant -- treating the chip as wedged"
+			# falls through to the reset below
+		elif known_in_range && [ $((now - last_sup)) -ge "$SUP_EVERY" ]; then
 			say "probe answered but a saved network is at ${best}% -- restarting wpa_supplicant"
 			restart_supplicant
 			last_sup=$now
 			up >"$RUN/last-radio"
+			continue
 		else
 			say "probe answered -- radio alive, not resetting (best saved network ${best}%: bad RF, not a wedge)"
+			continue
 		fi
-		continue
 	fi
 
 	recent=()
@@ -179,10 +212,11 @@ while sleep "$TICK"; do
 		continue
 	fi
 
-	say "probe unanswered -- chip is mute; resetting (#$((${#resets[@]} + 1)) this hour)"
+	say "chip is stuck; resetting (#$((${#resets[@]} + 1)) this hour)"
 	resets+=("$now")
 	WIFI_RESET_BY=wifi-watchdog "$RESET"
 	say "wifi-reset exited $?"
 	up >"$RUN/last-radio"
+	up >"$RUN/last-auth"
 	bad_since=$(up) need=$MUTE_SECS
 done
