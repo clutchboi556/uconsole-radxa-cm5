@@ -1,3 +1,8 @@
 type = scripted
 command = /usr/bin/uconsole-zram start
 stop-command = /usr/bin/uconsole-zram stop
+# Without these it ran before /proc, /sys and the module setup were ready and
+# failed every boot (exit 255, first seen on 7.3.0, 2026-10-19).
+depends-on = early-fs-local.target
+waits-for = early-modules.target
+logfile = /var/log/dinit/zram-swap.log
