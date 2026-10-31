@@ -13,7 +13,7 @@ repo alone.
 
 | | |
 |---|---|
-| Kernel base | 7.2.11 (`CONFIG_LOCALVERSION="-ARCH-uc"` → `7.2.11-ARCH-uc`) |
+| Kernel base | 7.3.1 (`CONFIG_LOCALVERSION="-ARCH-uc"` → `7.3.1-ARCH-uc`) |
 | Userland | ARMtix / Arch Linux ARM aarch64, dinit |
 | Working | display, WiFi, Bluetooth, battery + charge LED, ethernet, NVMe, GPU, reboot, poweroff |
 
@@ -147,8 +147,8 @@ Note that **no GPU driver is patched**. `panthor` is unmodified upstream; see
 Cross-compiling on an x86_64 host is the tested path.
 
 ```sh
-curl -O https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.2.11.tar.xz
-tar -xf linux-7.2.11.tar.xz && cd linux-7.2.11
+curl -O https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.1.tar.xz
+tar -xf linux-7.3.1.tar.xz && cd linux-7.3.1
 git apply ../packages/linux-uconsole/patches/*.patch
 cp ../packages/linux-uconsole/config .config
 export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
@@ -349,6 +349,26 @@ on; 7.2.10's copy was built out of tree.
 > 1024, cluster 1, shared 2.4 GHz policy), `Mali-G610 MC4 (Panfrost)` via `eglinfo` with
 > `gpu_inject` and `nvmem_rockchip_otp` loaded, WiFi on 5300 MHz under `country US: DFS-FCC`,
 > Bluetooth powered, battery charging, patch 0009 active, NVMe root.
+
+### 7.2.11 → 7.3.0 → 7.3.1: the port, then zstd for zram
+
+7.3 needed two patch changes. 0001 (CWU50 panel) did not compile: 7.3 renamed the panel
+orientation helper, so the driver now includes `<drm/drm_of.h>` and uses the new name.
+0003 (board DTS) was regenerated because its context in the rockchip dts `Makefile` changed. The
+rest of the series applies unchanged; 0005 already carried the 7.3 SMMU form from 7.2.8.
+7.3.0 was built on the workstation and booted 2026-10-19.
+
+7.3.1 applies all ten patches with no fuzz (line offsets only), touches no
+`arch/arm64/boot/dts` file, and its DTB is byte-identical to 7.3.0's. The config adds
+`CONFIG_ZRAM_BACKEND_ZSTD=y`: no earlier config had it, so zram was LZO-only and the
+zram-swap script's switch to zstd failed without a message. The build host moved to the
+Nucbox (gcc 16.2.0), so `olddefconfig` also moved the compiler stamps.
+
+> **Booted and verified on hardware 2026-10-31.** `7.3.1-ARCH-uc` on a CM5 Lite, through an
+> ordinary reboot from 7.3.0: `nproc` 8 with `cpu6`/`cpu7` at capacity 1024 and 2.4 GHz,
+> `Mali-G610 MC4 (Panfrost)` via `eglinfo` with `gpu_inject` and `nvmem_rockchip_otp`
+> loaded, `/dev/zram0` swapping with `zstd`, WiFi on 5300 MHz under `country US: DFS-FCC`,
+> Bluetooth powered, battery charging, NVMe root.
 
 Build to a **second** boot entry and keep the known-good kernel's `Image`, DTB and
 `/lib/modules` tree untouched. **Switch by editing `DEFAULT` in `extlinux.conf`, not

@@ -1,8 +1,8 @@
-From cdd7243d7b5bdb4a49da782816912c149fde0a84 Mon Sep 17 00:00:00 2001
+From 3d1774197d95e96a5ca0705c6e94ce4515e846c9 Mon Sep 17 00:00:00 2001
 From: clutchboi556 <116775587+clutchboi556@users.noreply.github.com>
 Date: Thu, 30 Jul 2026 23:34:41 -0500
-Subject: [PATCH 3/8] arm64: dts: rockchip: add Radxa CM5 ClockworkPi uConsole
- carrier
+Subject: [PATCH 03/10] arm64: dts: rockchip: add Radxa CM5 ClockworkPi
+ uConsole carrier
 
 Mainline ships rk3588s-radxa-cm5.dtsi (the SoM) but not the uConsole
 carrier board. This adds it, on top of the upstream SoM include.
@@ -21,11 +21,11 @@ the AXP221 handler can cut board power, leaving the rails energised.
  create mode 100644 arch/arm64/boot/dts/rockchip/rk3588s-radxa-cm5-uconsole.dts
 
 diff --git a/arch/arm64/boot/dts/rockchip/Makefile b/arch/arm64/boot/dts/rockchip/Makefile
-index cb55c6b70..a7c69812b 100644
+index e7936a21c..22da566cf 100644
 --- a/arch/arm64/boot/dts/rockchip/Makefile
 +++ b/arch/arm64/boot/dts/rockchip/Makefile
-@@ -223,6 +223,7 @@ dtb-$(CONFIG_ARCH_ROCKCHIP) += rk3588s-orangepi-5.dtb
- dtb-$(CONFIG_ARCH_ROCKCHIP) += rk3588s-orangepi-5b.dtb
+@@ -237,6 +237,7 @@ dtb-$(CONFIG_ARCH_ROCKCHIP) += rk3588s-orangepi-5b.dtb
+ dtb-$(CONFIG_ARCH_ROCKCHIP) += rk3588s-orangepi-5-pro.dtb
  dtb-$(CONFIG_ARCH_ROCKCHIP) += rk3588s-orangepi-cm5-base.dtb
  dtb-$(CONFIG_ARCH_ROCKCHIP) += rk3588s-radxa-cm5-io.dtb
 +dtb-$(CONFIG_ARCH_ROCKCHIP) += rk3588s-radxa-cm5-uconsole.dtb
@@ -410,5 +410,5 @@ index 000000000..555b0ca06
 +	};
 +};
 -- 
-2.55.0
+2.56.0
 

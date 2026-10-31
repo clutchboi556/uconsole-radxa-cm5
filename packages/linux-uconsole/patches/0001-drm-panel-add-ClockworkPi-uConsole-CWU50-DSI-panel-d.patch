@@ -1,7 +1,7 @@
-From 11da730b9f956030a3da70ab9c5175b8863cf0ba Mon Sep 17 00:00:00 2001
+From d78165189ab95670bd672b08e256879b5599d82d Mon Sep 17 00:00:00 2001
 From: clutchboi556 <116775587+clutchboi556@users.noreply.github.com>
 Date: Thu, 30 Jul 2026 23:34:41 -0500
-Subject: [PATCH 1/8] drm/panel: add ClockworkPi uConsole CWU50 DSI panel
+Subject: [PATCH 01/10] drm/panel: add ClockworkPi uConsole CWU50 DSI panel
  driver
 
 The uConsole's 5" 720x1280 CWU50 MIPI-DSI panel has no upstream driver.
@@ -18,15 +18,15 @@ patch, since nothing in the surrounding context moved.
 ---
  drivers/gpu/drm/panel/Kconfig       |   9 +
  drivers/gpu/drm/panel/Makefile      |   1 +
- drivers/gpu/drm/panel/panel-cwu50.c | 876 ++++++++++++++++++++++++++++
- 3 files changed, 886 insertions(+)
+ drivers/gpu/drm/panel/panel-cwu50.c | 877 ++++++++++++++++++++++++++++
+ 3 files changed, 887 insertions(+)
  create mode 100644 drivers/gpu/drm/panel/panel-cwu50.c
 
 diff --git a/drivers/gpu/drm/panel/Kconfig b/drivers/gpu/drm/panel/Kconfig
-index 3eac4d0..be810b3 100644
+index cbdf7b8f7..05f4e0077 100644
 --- a/drivers/gpu/drm/panel/Kconfig
 +++ b/drivers/gpu/drm/panel/Kconfig
-@@ -1348,4 +1348,13 @@ config DRM_PANEL_XINPENG_XPP055C272
+@@ -1415,4 +1415,13 @@ config DRM_PANEL_XINPENG_XPP055C272
  	  Say Y here if you want to enable support for the Xinpeng
  	  XPP055C272 controller for 720x1280 LCD panels with MIPI/RGB/SPI
  	  system interfaces.
@@ -41,24 +41,25 @@ index 3eac4d0..be810b3 100644
 +	  panel used on the ClockworkPi uConsole.
  endmenu
 diff --git a/drivers/gpu/drm/panel/Makefile b/drivers/gpu/drm/panel/Makefile
-index c2c5cf8..a039453 100644
+index 3b523cf37..87a29e2cf 100644
 --- a/drivers/gpu/drm/panel/Makefile
 +++ b/drivers/gpu/drm/panel/Makefile
-@@ -131,3 +131,4 @@ obj-$(CONFIG_DRM_PANEL_VISIONOX_VTDR6130) += panel-visionox-vtdr6130.o
+@@ -137,3 +137,4 @@ obj-$(CONFIG_DRM_PANEL_VISIONOX_VTDR6130) += panel-visionox-vtdr6130.o
  obj-$(CONFIG_DRM_PANEL_VISIONOX_R66451) += panel-visionox-r66451.o
  obj-$(CONFIG_DRM_PANEL_WIDECHIPS_WS2401) += panel-widechips-ws2401.o
  obj-$(CONFIG_DRM_PANEL_XINPENG_XPP055C272) += panel-xinpeng-xpp055c272.o
 +obj-$(CONFIG_DRM_PANEL_CWU50) += panel-cwu50.o
 diff --git a/drivers/gpu/drm/panel/panel-cwu50.c b/drivers/gpu/drm/panel/panel-cwu50.c
 new file mode 100644
-index 0000000..fef00f0
+index 000000000..ae9122bec
 --- /dev/null
 +++ b/drivers/gpu/drm/panel/panel-cwu50.c
-@@ -0,0 +1,876 @@
+@@ -0,0 +1,877 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +
 +#include <drm/drm_modes.h>
 +#include <drm/drm_mipi_dsi.h>
++#include <drm/drm_of.h>
 +#include <drm/drm_panel.h>
 +#include <linux/backlight.h>
 +#include <linux/gpio/consumer.h>
@@ -861,7 +862,7 @@ index 0000000..fef00f0
 +		return PTR_ERR(ctx->backlight);
 +	}
 +
-+	ret = of_drm_get_panel_orientation(dev->of_node, &ctx->orientation);
++	ret = drm_of_get_panel_orientation(dev->of_node, &ctx->orientation);
 +	if (ret) {
 +		dev_err(dev, "%pOF: failed to get orientation %d\n", dev->of_node, ret);
 +		return ret;
@@ -932,5 +933,5 @@ index 0000000..fef00f0
 +MODULE_DESCRIPTION("DRM Driver for cwu50 MIPI DSI panel");
 +MODULE_LICENSE("GPL v2");
 -- 
-2.55.0
+2.56.0
 
