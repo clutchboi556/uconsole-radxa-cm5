@@ -13,7 +13,7 @@ repo alone.
 
 | | |
 |---|---|
-| Kernel base | 7.3.1 (`CONFIG_LOCALVERSION="-ARCH-uc"` → `7.3.1-ARCH-uc`) |
+| Kernel base | 7.3.5 (`CONFIG_LOCALVERSION="-ARCH-uc"` → `7.3.5-ARCH-uc`) |
 | Userland | ARMtix / Arch Linux ARM aarch64, dinit |
 | Working | display, WiFi, Bluetooth, battery + charge LED, ethernet, NVMe, GPU, reboot, poweroff |
 
@@ -147,8 +147,8 @@ Note that **no GPU driver is patched**. `panthor` is unmodified upstream; see
 Cross-compiling on an x86_64 host is the tested path.
 
 ```sh
-curl -O https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.1.tar.xz
-tar -xf linux-7.3.1.tar.xz && cd linux-7.3.1
+curl -O https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.5.tar.xz
+tar -xf linux-7.3.5.tar.xz && cd linux-7.3.5
 git apply ../packages/linux-uconsole/patches/*.patch
 cp ../packages/linux-uconsole/config .config
 export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
@@ -369,6 +369,23 @@ Nucbox (gcc 16.2.0), so `olddefconfig` also moved the compiler stamps.
 > `Mali-G610 MC4 (Panfrost)` via `eglinfo` with `gpu_inject` and `nvmem_rockchip_otp`
 > loaded, `/dev/zram0` swapping with `zstd`, WiFi on 5300 MHz under `country US: DFS-FCC`,
 > Bluetooth powered, battery charging, NVMe root.
+
+### 7.3.1 → 7.3.3 → 7.3.5: 0005 rebased onto `arm_smmu_disable_action()`
+
+7.3.3 changed `arm_smmu_device_shutdown()` to call `arm_smmu_disable_action()` instead of
+`arm_smmu_device_disable()` directly. That helper runs the Tegra241-only
+`impl_ops->device_disable()` hook, which is never set on RK3588, and then the same
+`arm_smmu_device_disable()` poll that hangs this board. 0005 still empties the function;
+only its removed line and hunk offset changed. The other nine patches apply unchanged.
+
+7.3.4 dropped `CONFIG_SATA_INIC162X` upstream (3609 modules). No release from 7.3.1 to
+7.3.5 changed the DTB, and `olddefconfig` otherwise moved only the version header and a
+few new symbols. 7.3.3, 7.3.4 and 7.3.5 were cross-built on the x86_64 workstation.
+
+> **Booted and verified on hardware 2026-11-24.** `7.3.5-ARCH-uc` on a CM5 Lite, up since
+> 2026-11-21: `nproc` 8 with `cpu6`/`cpu7` at capacity 1024, `Mali-G610 MC4 (Panfrost)` via
+> `eglinfo` with `gpu_inject` and `nvmem_rockchip_otp` loaded, `/dev/zram0` swapping with
+> `zstd`, WiFi on 5300 MHz, Bluetooth powered, battery charging, NVMe root.
 
 Build to a **second** boot entry and keep the known-good kernel's `Image`, DTB and
 `/lib/modules` tree untouched. **Switch by editing `DEFAULT` in `extlinux.conf`, not

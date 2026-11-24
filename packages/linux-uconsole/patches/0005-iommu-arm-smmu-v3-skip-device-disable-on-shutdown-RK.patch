@@ -24,6 +24,11 @@ That runs on unbind/remove via devm_add_action_or_reset(), not on shutdown.
 arm_smmu_device_shutdown() is back to calling arm_smmu_device_disable()
 directly, so emptying it remains both correct and sufficient -- that direct
 call is the unclocked MMIO poll that hangs us.
+
+Rebased onto 7.3.3: shutdown now calls arm_smmu_disable_action(), which
+runs the Tegra241-only impl_ops->device_disable() hook (never set on
+RK3588) and then the same arm_smmu_device_disable() poll that hangs us.
+Emptying the function remains correct.
 ---
  drivers/iommu/arm/arm-smmu-v3/arm-smmu-v3.c | 11 ++++++++---
  1 file changed, 8 insertions(+), 3 deletions(-)
@@ -32,13 +37,13 @@ diff --git a/drivers/iommu/arm/arm-smmu-v3/arm-smmu-v3.c b/drivers/iommu/arm/arm
 index b52dae11fbbe..44fc25785841 100644
 --- a/drivers/iommu/arm/arm-smmu-v3/arm-smmu-v3.c
 +++ b/drivers/iommu/arm/arm-smmu-v3/arm-smmu-v3.c
-@@ -5555,9 +5555,14 @@ static void arm_smmu_device_remove(struct platform_device *pdev)
+@@ -5632,9 +5632,14 @@ static void arm_smmu_device_remove(struct platform_device *pdev)
  
  static void arm_smmu_device_shutdown(struct platform_device *pdev)
  {
 -	struct arm_smmu_device *smmu = platform_get_drvdata(pdev);
 -
--	arm_smmu_device_disable(smmu);
+-	arm_smmu_disable_action(smmu);
 +	/*
 +	 * ClockworkPi uConsole (Radxa CM5 / RK3588): the Rockchip clock
 +	 * controller is torn down earlier in device_shutdown(), so by the time
