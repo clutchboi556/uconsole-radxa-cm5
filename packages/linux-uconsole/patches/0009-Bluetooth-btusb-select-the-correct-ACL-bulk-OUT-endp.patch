@@ -59,13 +59,13 @@ ACL path for a dead HCI event path.
 Not-yet-upstream: mainline as of 2026-07 still binds 0x01 on every 5-endpoint
 MT7921AU USB part.
 ---
- drivers/bluetooth/btusb.c | 46 ++++++++++++++++++++++++++++++++++++++++
+ drivers/bluetooth/btusb_main.c | 46 ++++++++++++++++++++++++++++++++++++++++
  1 file changed, 46 insertions(+)
 
-diff --git a/drivers/bluetooth/btusb.c b/drivers/bluetooth/btusb.c
+diff --git a/drivers/bluetooth/btusb_main.c b/drivers/bluetooth/btusb_main.c
 index 830fefb..e009636 100644
---- a/drivers/bluetooth/btusb.c
-+++ b/drivers/bluetooth/btusb.c
+--- a/drivers/bluetooth/btusb_main.c
++++ b/drivers/bluetooth/btusb_main.c
 @@ -4063,6 +4063,49 @@ static struct hci_drv btusb_hci_drv = {
  	.specific_handlers	= btusb_hci_drv_specific_handlers,
  };

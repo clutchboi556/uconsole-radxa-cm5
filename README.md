@@ -13,7 +13,7 @@ repo alone.
 
 | | |
 |---|---|
-| Kernel base | 7.3.5 (`CONFIG_LOCALVERSION="-ARCH-uc"` → `7.3.5-ARCH-uc`) |
+| Kernel base | 7.3.6 (`CONFIG_LOCALVERSION="-ARCH-uc"` → `7.3.6-ARCH-uc`) |
 | Userland | ARMtix / Arch Linux ARM aarch64, dinit |
 | Working | display, WiFi, Bluetooth, battery + charge LED, ethernet, NVMe, GPU, reboot, poweroff |
 
@@ -147,8 +147,8 @@ Note that **no GPU driver is patched**. `panthor` is unmodified upstream; see
 Cross-compiling on an x86_64 host is the tested path.
 
 ```sh
-curl -O https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.5.tar.xz
-tar -xf linux-7.3.5.tar.xz && cd linux-7.3.5
+curl -O https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.6.tar.xz
+tar -xf linux-7.3.6.tar.xz && cd linux-7.3.6
 git apply ../packages/linux-uconsole/patches/*.patch
 cp ../packages/linux-uconsole/config .config
 export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
@@ -386,6 +386,21 @@ few new symbols. 7.3.3, 7.3.4 and 7.3.5 were cross-built on the x86_64 workstati
 > 2026-11-21: `nproc` 8 with `cpu6`/`cpu7` at capacity 1024, `Mali-G610 MC4 (Panfrost)` via
 > `eglinfo` with `gpu_inject` and `nvmem_rockchip_otp` loaded, `/dev/zram0` swapping with
 > `zstd`, WiFi on 5300 MHz, Bluetooth powered, battery charging, NVMe root.
+
+### 7.3.5 → 7.3.6: `btusb.c` is now `btusb_main.c`
+
+7.3.6 renamed `drivers/bluetooth/btusb.c` to `btusb_main.c` (the module is still
+`btusb.ko`, via `btusb-y := btusb_main.o`), so 0009 is retargeted to the new path; its
+hunks are unchanged and land in the same place. The file's other changes are a revert of
+the Realtek 8761BU `BROKEN_EXT_SCAN` quirk and a reorder in `btusb_recv_event()`, neither
+near 0009. The other nine patches apply unchanged, so **this series no longer applies to
+7.3.5 or earlier**.
+
+The only DTB change is upstream renaming the HDMI0 sound card from `hdmi0` to
+`RK3588 HDMI0`. `olddefconfig` adds `CONFIG_DRM_AMD_DC_DCE=y` and moves the rustc stamps.
+Same module set as 7.3.5. Built on the workstation in 10 min.
+
+> **Built, not yet booted.** Mark this verified after `7.3.6-ARCH-uc` has run on hardware.
 
 Build to a **second** boot entry and keep the known-good kernel's `Image`, DTB and
 `/lib/modules` tree untouched. **Switch by editing `DEFAULT` in `extlinux.conf`, not
