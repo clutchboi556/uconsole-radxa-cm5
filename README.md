@@ -400,7 +400,11 @@ The only DTB change is upstream renaming the HDMI0 sound card from `hdmi0` to
 `RK3588 HDMI0`. `olddefconfig` adds `CONFIG_DRM_AMD_DC_DCE=y` and moves the rustc stamps.
 Same module set as 7.3.5. Built on the workstation in 10 min.
 
-> **Built, not yet booted.** Mark this verified after `7.3.6-ARCH-uc` has run on hardware.
+> **Booted and verified on hardware 2026-11-24.** `7.3.6-ARCH-uc` on a CM5 Lite, through an
+> ordinary reboot from 7.3.5: `nproc` 8 with `cpu6`/`cpu7` at capacity 1024,
+> `Mali-G610 MC4 (Panfrost)` via `eglinfo` with `gpu_inject` and `nvmem_rockchip_otp` loaded,
+> `/dev/zram0` swapping with `zstd`, WiFi on 5300 MHz, Bluetooth powered with 0009 active
+> (`mediatek: ACL TX endpoint 0x01 -> 0x02`), battery charging, NVMe root.
 
 Build to a **second** boot entry and keep the known-good kernel's `Image`, DTB and
 `/lib/modules` tree untouched. **Switch by editing `DEFAULT` in `extlinux.conf`, not
