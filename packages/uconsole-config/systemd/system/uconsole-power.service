@@ -1,0 +1,15 @@
+# Applies the CPU power profile at boot, then follows power-profile changes
+# (power-profiles-daemon) via uconsole-power-follow. Charger plug/unplug is
+# handled by udev (99-uconsole-power.rules).
+[Unit]
+Description=uConsole: CPU power profile
+Requires=dbus.service
+After=dbus.service
+
+[Service]
+ExecStart=/usr/bin/uconsole-power-follow
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

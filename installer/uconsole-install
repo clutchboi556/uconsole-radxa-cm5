@@ -26,6 +26,8 @@ BOOT_PART_MB=512                                         # boot partition size
 WORK="/run/uconsole-install"                             # mountpoints (on tmpfs, no recursion risk)
 MNT_ROOT="$WORK/root"
 LOG="/tmp/uconsole-install.log"
+# The clone keeps the running system's init, so its services follow that.
+if [ -d /run/systemd/system ]; then INIT=systemd; else INIT=dinit; fi
 FAILFLAG="$WORK/.failed"
 
 BACKTITLE="uConsole Installer — ${KVER_LABEL}"
@@ -133,7 +135,7 @@ LABEL=emmcboot      /boot  ext4  defaults,noatime  0 2
 EOF
 }
 
-# zram compressed swap (dinit scripted service, ~half of RAM)
+# zram compressed swap (~half of RAM), as a dinit service or a systemd unit
 install_zram() {
 	local r=$1
 	cat >"$r/usr/local/bin/uconsole-zram" <<'EOF' || fail "write zram script"
@@ -153,6 +155,31 @@ stop) swapoff "$DEV" 2>/dev/null || true ;;
 esac
 EOF
 	chmod +x "$r/usr/local/bin/uconsole-zram" || fail "chmod zram"
+	if [ "$INIT" = systemd ]; then
+		# uconsole-config-systemd ships uconsole-zram.service; this /etc copy
+		# overrides it (same name) and also works without the package.
+		mkdir -p "$r/etc/systemd/system/swap.target.wants" || fail "mkdir zram wants"
+		cat >"$r/etc/systemd/system/uconsole-zram.service" <<'EOF' || fail "write zram unit"
+[Unit]
+Description=uConsole: zram swap
+DefaultDependencies=no
+After=local-fs.target systemd-modules-load.service
+Before=swap.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/uconsole-zram start
+ExecStop=/usr/local/bin/uconsole-zram stop
+
+[Install]
+WantedBy=swap.target
+EOF
+		ln -sf ../uconsole-zram.service "$r/etc/systemd/system/swap.target.wants/uconsole-zram.service" ||
+			fail "enable zram"
+		return
+	fi
 	cat >"$r/etc/dinit.d/zram-swap" <<'EOF' || fail "write zram service"
 type = scripted
 command = /usr/local/bin/uconsole-zram start
@@ -164,6 +191,14 @@ EOF
 # One-shot first-boot: regenerate SSH host keys + machine-id, then self-disable.
 install_firstboot() {
 	local r=$1
+	if [ "$INIT" = systemd ]; then
+		# systemd regenerates a missing machine-id itself, early in boot, and
+		# Arch's sshdgenkeys.service creates missing host keys before sshd.
+		# So the clone only needs both removed; no service of our own.
+		rm -f "$r/etc/machine-id" "$r/var/lib/dbus/machine-id" "$r"/etc/ssh/ssh_host_* ||
+			fail "clear machine-id / host keys"
+		return
+	fi
 	cat >"$r/usr/local/bin/uconsole-firstboot" <<'EOF' || fail "write firstboot script"
 #!/bin/sh
 rm -f /etc/ssh/ssh_host_*

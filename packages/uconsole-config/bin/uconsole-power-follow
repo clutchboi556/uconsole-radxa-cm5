@@ -11,7 +11,7 @@ PROFILE_SCRIPT=/usr/bin/uconsole-power-profile.sh
 
 "$PROFILE_SCRIPT"
 
-# dbus-monitor exits if the bus goes away; dinit restarts the service.
+# dbus-monitor exits if the bus goes away; the init system restarts the service.
 dbus-monitor --system \
     "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='/net/hadess/PowerProfiles'" \
     "type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='net.hadess.PowerProfiles'" |

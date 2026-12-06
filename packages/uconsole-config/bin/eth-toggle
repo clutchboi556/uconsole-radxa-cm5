@@ -6,7 +6,7 @@
 # once a cable provides carrier.
 #
 # State is remembered across reboots: on/off write /var/lib/eth-toggle/state, and
-# `restore` (run at boot by the eth-restore dinit service) reapplies it. Default
+# `restore` (run at boot by the eth-restore service) reapplies it. Default
 # is ON (the driver binds by itself at boot), so only a saved "off" does anything.
 set -u
 IF=eth0

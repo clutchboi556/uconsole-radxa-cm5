@@ -1,0 +1,13 @@
+# Re-applies the last eth-toggle choice (ethernet port powered on or off).
+[Unit]
+Description=uConsole: restore the ethernet power state
+Wants=NetworkManager.service
+After=NetworkManager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/eth-toggle restore
+
+[Install]
+WantedBy=multi-user.target

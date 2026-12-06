@@ -1,0 +1,11 @@
+# Mirrors the display's power state onto the keyboard backlight (QMK raw HID).
+[Unit]
+Description=uConsole: keyboard backlight follows the display
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/bin/kbd-backlight-follow
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

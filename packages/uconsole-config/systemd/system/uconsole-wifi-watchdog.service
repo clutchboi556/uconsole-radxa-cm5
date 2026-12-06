@@ -1,0 +1,13 @@
+# Detects a wedged MT7961 (associated but silent) and recovers it.
+[Unit]
+Description=uConsole: WiFi watchdog
+Requires=NetworkManager.service
+After=NetworkManager.service
+
+[Service]
+ExecStart=/usr/bin/wifi-watchdog.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

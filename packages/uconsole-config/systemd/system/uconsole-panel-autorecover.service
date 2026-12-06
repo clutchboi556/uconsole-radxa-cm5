@@ -1,0 +1,8 @@
+# On demand only: detects and recovers a wedged DSI panel.
+#   systemctl start uconsole-panel-autorecover
+[Unit]
+Description=uConsole: recover a wedged DSI panel
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/panel-autorecover

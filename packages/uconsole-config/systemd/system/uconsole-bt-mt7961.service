@@ -1,0 +1,15 @@
+# Loads the MT7961 Bluetooth modules after boot has settled. They are
+# blacklisted in modprobe.d so a Bluetooth failure can never stop a boot.
+[Unit]
+Description=uConsole: load MT7961 Bluetooth (btmtk, btusb)
+Wants=NetworkManager.service
+After=NetworkManager.service
+Before=bluetooth.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/bt-load
+
+[Install]
+WantedBy=multi-user.target

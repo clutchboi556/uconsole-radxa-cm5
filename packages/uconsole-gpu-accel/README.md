@@ -34,11 +34,25 @@ it. Removal is clean and reversible via `rmmod`.
 
 ## Boot integration
 
-`gpu-accel-guard` runs from the `gpu-accel` dinit service and includes a
+`gpu-accel-guard` runs from the `gpu-accel` service and includes a
 **try-once loop breaker**: it writes and syncs a marker *before* probing, and
 only clears it if the probe did not hang. A marker surviving to the next boot
 means the previous boot wedged during probe, so it permanently disables itself
 rather than boot-looping the machine.
+
+Install the guard and the service for your init system:
+
+```sh
+sudo install -Dm755 gpu-accel-guard /usr/local/bin/gpu-accel-guard
+# dinit (Armtix)
+sudo install -Dm644 gpu-accel.dinit /etc/dinit.d/gpu-accel && sudo dinitctl enable gpu-accel
+# systemd (Arch Linux ARM)
+sudo install -Dm644 gpu-accel.service /etc/systemd/system/gpu-accel.service && sudo systemctl enable gpu-accel
+```
+
+`gpu_inject.ko` itself ships inside the kernel deploy tarball (`uconsole-kernel-stage`
+puts it in the module tree), so a kernel installed with `uconsole-kernel-deploy`
+already has a matching build.
 
 - Opt out for one boot: `gpu_inject=off` on the kernel command line
 - Re-enable after a self-disable: `rm /var/lib/gpu-accel/{disabled,attempt}`

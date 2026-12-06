@@ -1,0 +1,16 @@
+# Brings the single-radio WiFi repeater (uc-repeater) back up at boot if it
+# was on at shutdown. Needs hostapd and dnsmasq.
+[Unit]
+Description=uConsole: restore the WiFi repeater state
+Wants=NetworkManager.service uconsole-wifi-regdom.service
+After=NetworkManager.service uconsole-wifi-regdom.service
+ConditionPathExists=/usr/bin/hostapd
+ConditionPathExists=/usr/bin/dnsmasq
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/uc-repeater restore
+
+[Install]
+WantedBy=multi-user.target

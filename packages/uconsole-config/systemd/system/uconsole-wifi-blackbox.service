@@ -1,0 +1,13 @@
+# Records WiFi state over time, for diagnosing drops after the fact.
+[Unit]
+Description=uConsole: WiFi black-box recorder
+Requires=NetworkManager.service
+After=NetworkManager.service
+
+[Service]
+ExecStart=/usr/bin/wifi-blackbox.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

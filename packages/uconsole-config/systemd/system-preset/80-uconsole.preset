@@ -1,0 +1,15 @@
+# uconsole-config-systemd: what the reference device runs. Applied once at
+# install by the package's install script; upgrades never re-apply it.
+enable NetworkManager.service
+enable bluetooth.service
+enable keyd.service
+enable uconsole-bigcores.service
+enable uconsole-bt-mt7961.service
+enable uconsole-eth-restore.service
+enable uconsole-kbd-backlight.service
+enable uconsole-power.service
+enable uconsole-repeater-restore.service
+enable uconsole-wifi-blackbox.service
+enable uconsole-wifi-regdom.service
+enable uconsole-wifi-watchdog.service
+enable uconsole-zram.service

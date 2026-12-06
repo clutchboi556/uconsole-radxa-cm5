@@ -1,5 +1,6 @@
 #!/bin/sh
-# Pin the 802.11 regulatory domain to US at boot.
+# Pin the 802.11 regulatory domain at boot: COUNTRY in /etc/default/uconsole-wifi
+# (US if unset).
 #
 # Why this exists: wireless-regdb was never installed on this box, so cfg80211
 # came up with country 00 (WORLD). Under WORLD every 5 GHz band is flagged
@@ -8,7 +9,7 @@
 # failed authentication, wpa_supplicant pushed that BSSID onto its ignore list,
 # and the ignore timer escalated 10s -> 60s -> 120s until every BSS for the
 # SSID was ignored at once -- a total drop with nothing left to auto-reconnect
-# to. See /var/log/dinit/wpa_supplicant.log for the escalation trail.
+# to. wpa_supplicant's log shows the escalation trail.
 #
 # modprobe.d sets ieee80211_regdom=US as the primary mechanism; this service is
 # the belt-and-braces pass, because the module param only takes effect if
@@ -34,4 +35,6 @@ done
 # administered over wlan0 and must never bounce the interface to fix config.
 iw reg reload 2>/dev/null || true
 sleep 1
-exec iw reg set US
+COUNTRY=US
+[ -r /etc/default/uconsole-wifi ] && . /etc/default/uconsole-wifi
+exec iw reg set "${COUNTRY:-US}"

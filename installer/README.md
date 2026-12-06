@@ -44,8 +44,12 @@ a live progress bar → offer to power off.
   it `grep -a`s the kernel Image for the combphy PHY (see *Kernel requirements*)
   and, if absent, warns and offers to switch to Full eMMC instead of letting the
   install hang at boot.
-- **Services (dinit):** optional `zram-swap` (~half RAM, zstd) and a one-shot
-  `firstboot` that regenerates SSH host keys + machine-id then self-disables.
+- **Services:** optional zram swap (~half RAM, zstd) and first-boot identity
+  regen, written for the init system the running system uses. dinit: a
+  `zram-swap` service and a one-shot `firstboot` that regenerates SSH host keys +
+  machine-id then self-disables. systemd: a `uconsole-zram.service` unit, and the
+  clone's machine-id and host keys are simply removed (systemd and Arch's
+  `sshdgenkeys.service` recreate them at first boot).
 
 ## Requirements (all on the stock image)
 

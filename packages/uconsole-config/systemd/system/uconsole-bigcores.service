@@ -1,0 +1,13 @@
+# Starts the second A76 pair on a CM5 Lite after an OTP check and a
+# self-test (bigcores-guard). No-op on a full CM5 or with bigcores=off.
+[Unit]
+Description=uConsole: bring up the second A76 core pair (CM5 Lite)
+After=systemd-udevd.service gpu-accel.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/bigcores-guard
+
+[Install]
+WantedBy=multi-user.target

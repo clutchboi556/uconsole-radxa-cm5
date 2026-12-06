@@ -1,0 +1,15 @@
+# systemd counterpart of gpu-accel.dinit. Install to /etc/systemd/system/ and
+# enable:  systemctl enable gpu-accel
+# Runs gpu-accel-guard, which loads gpu_inject.ko on a CM5 Lite (no-op on a
+# full CM5) with a try-once loop breaker.
+[Unit]
+Description=uConsole: restore the GPU on a CM5 Lite (gpu_inject)
+After=systemd-udevd.service systemd-modules-load.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/gpu-accel-guard
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,46 @@
+# Enable what the reference device runs, from the package's preset file
+# (/usr/lib/systemd/system-preset/80-uconsole.preset). Arch does not apply
+# presets by itself, so this does it once, at install. A unit whose package
+# is not installed (keyd, bluez) is skipped by systemctl.
+#
+# Deliberately not enabled:
+#   uconsole-panel-autorecover   on demand only
+#   gpu-accel                    ships with uconsole-gpu-accel, not here
+# watchdog-pet and clock-step have no systemd unit: systemd has its own
+# hardware watchdog support (RuntimeWatchdogSec=) and systemd-timesyncd.
+
+_units() {
+  sed -n 's/^enable //p' /usr/lib/systemd/system-preset/80-uconsole.preset
+}
+
+post_install() {
+  local u enabled=""
+  for u in $(_units); do
+    [ -e "/usr/lib/systemd/system/$u" ] || [ -e "/etc/systemd/system/$u" ] || {
+      echo ":: uconsole-config: not enabling $u (not installed)"; continue; }
+    systemctl --no-reload enable "$u" >/dev/null 2>&1 && enabled="$enabled ${u%.service}"
+  done
+  [ -n "$enabled" ] && echo ":: uconsole-config: enabled:$enabled"
+  echo ":: uconsole-config: NOPASSWD sudo rules apply to the wheel group"
+  echo ":: uconsole-config: WiFi country is US; set COUNTRY in /etc/default/uconsole-wifi"
+  return 0
+}
+
+# Upgrades never touch enablement: what you turned off stays off.
+post_upgrade() {
+  systemctl daemon-reload >/dev/null 2>&1
+  return 0
+}
+
+pre_remove() {
+  local u
+  for u in /usr/lib/systemd/system/uconsole-*.service; do
+    systemctl --no-reload disable --now "${u##*/}" >/dev/null 2>&1
+  done
+  return 0
+}
+
+post_remove() {
+  systemctl daemon-reload >/dev/null 2>&1
+  return 0
+}

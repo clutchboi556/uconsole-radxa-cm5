@@ -1,13 +1,25 @@
 # uconsole-config
 
-OS bring-up for the uConsole on Radxa CM5 / CM5 Lite: dinit services, helper
-scripts, udev rules, and X11 configuration.
+OS bring-up for the uConsole on Radxa CM5 / CM5 Lite: services, helper scripts,
+udev rules, and X11 configuration.
 
 The kernel makes the hardware work. This package makes the *system* work — it is
 what turns a booting kernel into a usable handheld. Harvested from a running,
 working device.
 
-Targets **dinit** (ARMtix), not systemd.
+One recipe builds two packages. They hold the same scripts and configuration and
+differ only in how services are defined and enabled:
+
+| Package | For | Services |
+|---|---|---|
+| `uconsole-config` | **Armtix** (dinit) — the reference device | `/etc/dinit.d/*`, boot-enabled through `boot.d` |
+| `uconsole-config-systemd` | **Arch Linux ARM** (systemd) | `uconsole-*.service` units in `/usr/lib/systemd/system` |
+
+They conflict with each other. Install the one that matches your init system.
+
+> **The systemd package is new and has not run on hardware yet** (2026-12-06). The units
+> map one-to-one onto the dinit services, which have been in daily use since 2026-09,
+> but nobody has booted Arch Linux ARM on a uConsole with them. Reports welcome.
 
 ## Building and installing
 
@@ -17,19 +29,30 @@ an x86 host:
 
 ```sh
 makepkg --config <(sed 's/^CARCH=.*/CARCH="aarch64"/' /etc/makepkg.conf)
-sudo pacman -U uconsole-config-*.pkg.tar.zst      # on the uConsole
+
+# on the uConsole, ONE of:
+sudo pacman -U uconsole-config-2*.pkg.tar.*            # Armtix (dinit)
+sudo pacman -U uconsole-config-systemd-*.pkg.tar.*     # Arch Linux ARM (systemd)
 ```
 
-Where things land: programs in `/usr/bin`, dinit services and sudoers rules in
-`/etc` (listed in `backup=`, so local edits survive upgrades), and modprobe,
-udev, NetworkManager, polkit and X11 snippets in their `/usr/lib` or
-`/usr/share` package locations.
+Where things land: programs in `/usr/bin`, sudoers rules and `/etc/default`
+settings in `/etc` (listed in `backup=`, so local edits survive upgrades),
+modprobe, udev, NetworkManager, polkit and X11 snippets in their `/usr/lib` or
+`/usr/share` package locations. dinit services go in `/etc/dinit.d` (also in
+`backup=`); systemd units in `/usr/lib/systemd/system`, so override them with
+`systemctl edit`.
 
-A first install boot-enables the services the reference device runs
-(`uconsole-config.install`), skipping any whose program is not installed.
-Upgrades never change what is enabled. Removal deletes the boot links along
-with the service files, because a dangling `boot.d` link stops dinit loading
-its boot service.
+A first install enables the services the reference device runs, skipping any
+whose program is not installed: dinit through `boot.d` links
+(`uconsole-config.install`), systemd by applying `80-uconsole.preset`
+(`uconsole-config-systemd.install`). Upgrades never change what is enabled.
+Removal deletes the dinit boot links along with the service files, because a
+dangling `boot.d` link stops dinit loading its boot service; the systemd
+package disables its units before they go.
+
+**Set your WiFi country** in `/etc/default/uconsole-wifi` (`COUNTRY=US` by
+default). It decides which channels and transmit powers are legal, and 5 GHz
+does not work without it.
 
 **Moving a hand-installed box onto the package:** the old copies in
 `/usr/local/bin` and `/etc` must go, and every caller that runs a helper
@@ -59,11 +82,37 @@ the same thirteen. `gpu-accel` is also enabled there, but its guard ships with
 | `clock-step` | Steps the clock at boot — **this board has no RTC** |
 | `panel-autorecover` | Recovers the CWU50 DSI panel if it wedges on a cold power-on |
 | `root-ro` | Placeholder (`/bin/true`) |
-| `wifi-regdom` | Pins the regulatory domain to US before NetworkManager starts |
+| `wifi-regdom` | Sets the regulatory domain (`COUNTRY` in `/etc/default/uconsole-wifi`, US by default) before NetworkManager starts |
 | `wifi-blackbox` | Passive WiFi recorder → `/var/log/wifi-blackbox.log` |
 | `wifi-watchdog` | Resets the MT7961 when it goes mute (see below) |
 | `uc-repeater-restore` | Puts the repeater back to its saved on/off state at boot (see below). Enabled only if `hostapd` and `dnsmasq` are installed |
 | `NetworkManager` | **Replaces** `networkmanager-dinit`'s file to add a log file — see below |
+
+#### The same services under systemd
+
+Logs go to the journal (`journalctl -u <unit>`) instead of `/var/log/dinit/`.
+
+| dinit service | systemd unit | Enabled at install |
+|---|---|---|
+| `uconsole-power` | `uconsole-power.service` | yes |
+| `bluetooth-mt7961` | `uconsole-bt-mt7961.service`, plus a `bluetooth.service` drop-in ordering bluez after it | yes |
+| `bluetoothd` | bluez's own `bluetooth.service` | yes |
+| `bigcores` | `uconsole-bigcores.service` | yes |
+| `kbd-backlight-follow` | `uconsole-kbd-backlight.service` | yes |
+| `keyd` | keyd's own `keyd.service` | yes, if keyd is installed |
+| `eth-restore` | `uconsole-eth-restore.service` | yes |
+| `zram-swap` | `uconsole-zram.service` (disable it if you use zram-generator) | yes |
+| `wifi-regdom` | `uconsole-wifi-regdom.service` | yes |
+| `wifi-blackbox` | `uconsole-wifi-blackbox.service` | yes |
+| `wifi-watchdog` | `uconsole-wifi-watchdog.service` | yes |
+| `uc-repeater-restore` | `uconsole-repeater-restore.service` (skipped without hostapd and dnsmasq) | yes |
+| `panel-autorecover` | `uconsole-panel-autorecover.service` | no, on demand |
+| `NetworkManager` | NetworkManager's own unit; the journal already keeps its log | yes |
+| `gpu-accel` | `gpu-accel.service`, shipped with `uconsole-gpu-accel` | see that README |
+| `network-online` | `NetworkManager-wait-online.service` | — |
+| `clock-step` | `systemd-timesyncd` | — |
+| `watchdog-pet` | `RuntimeWatchdogSec=` in `system.conf` (retired on dinit too) | — |
+| `root-ro` | not needed | — |
 
 ### Two services encode hard-won failure modes
 
@@ -250,10 +299,12 @@ retries for about a minute while `tailscaled` starts.
 |---|---|
 | `udev/99-uconsole-power.rules` | AC/battery switching on power-supply events |
 | `modprobe/blacklist-mt7961-bt.conf` | Keeps BT out of early boot — see above |
-| `modprobe/cfg80211-regdom.conf` | `ieee80211_regdom=US` — see WiFi |
+| `modprobe/cfg80211-regdom.conf` | `ieee80211_regdom=US`, the module's boot default; copy to `/etc/modprobe.d/` to change it |
 | `networkmanager/98-logging.conf` | → `/usr/lib/NetworkManager/conf.d/`; narrows log domains |
 | `networkmanager/dispatcher.d/90-tailscale-accept-routes` | → `/usr/lib/NetworkManager/dispatcher.d/`; Tailscale accept-routes on/off by network — see above |
-| `default/tailscale-accept-routes` | → `/etc/default/`, in `backup=`; the home LAN's gateway IP and MAC for the script above |
+| `default/tailscale-accept-routes` | → `/etc/default/`, in `backup=`; the home LAN's gateway IP and MAC for the script above (ships empty) |
+| `default/uconsole-wifi` | → `/etc/default/`, in `backup=`; `COUNTRY`, the WiFi regulatory domain read by `wifi-regdom` |
+| `systemd/` | `uconsole-config-systemd` only: units, the `bluetooth.service` drop-in, and `80-uconsole.preset` |
 | `polkit/49-nm-wheel.rules` | → `/usr/share/polkit-1/rules.d/`; wheel gets NetworkManager control with no password prompt, so the network menu still works when the session has lost its elogind registration. Trade-off: that includes a plain ssh login |
 | `sudoers/*` | → `/etc/sudoers.d/`, mode 0440; NOPASSWD rules for the `wheel` group on `set-backlight`, `bgclamp`, `eth-toggle`, `wifi-reset`, `uc-repeater`. `package()` runs `visudo -cf` on each and refuses to build a broken one |
 | `keyd/default.conf` | Moonlight shortcut chords (hold A + letter) |

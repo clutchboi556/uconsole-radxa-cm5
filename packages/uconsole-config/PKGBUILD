@@ -1,5 +1,10 @@
 # uconsole-config -- OS bring-up for the uConsole on Radxa CM5 / CM5 Lite.
 #
+# Two packages from one recipe, identical except for the init integration:
+#   uconsole-config           Armtix (dinit): /etc/dinit.d services
+#   uconsole-config-systemd   Arch Linux ARM (systemd): uconsole-*.service units
+# They conflict with each other; install the one matching your init.
+#
 # The files live beside this PKGBUILD in the repo rather than in source=(),
 # because they ARE the source: listing ~50 local files with checksums would
 # only add a second place to forget one. package() reads them from $startdir.
@@ -8,16 +13,16 @@
 # compiled here, so it packages fine on an x86 build host:
 #   makepkg --config <(sed 's/^CARCH=.*/CARCH="aarch64"/' /etc/makepkg.conf)
 
-pkgname=uconsole-config
+pkgbase=uconsole-config
+pkgname=(uconsole-config uconsole-config-systemd)
 pkgver=2026.09.30
-pkgrel=10
-pkgdesc="uConsole (Radxa CM5) system bring-up: dinit services, power, panel, Bluetooth and WiFi recovery"
+pkgrel=11
 arch=('aarch64')
 url="https://github.com/clutchboi556/uconsole-radxa-cm5"
 license=('GPL-2.0-only')
-depends=(
-  'bash' 'dinit' 'sudo' 'polkit' 'util-linux' 'python'
-  'networkmanager' 'iw' 'wireless-regdb' 'ntp'
+_depends=(
+  'bash' 'sudo' 'polkit' 'util-linux' 'python'
+  'networkmanager' 'iw' 'wireless-regdb'
 )
 optdepends=(
   'keyd: Moonlight key chords (keyd service)'
@@ -29,23 +34,6 @@ optdepends=(
   'dnsmasq: uc-repeater (DHCP/DNS for repeater clients)'
   'nftables: uc-repeater (NAT for repeater clients)'
 )
-# The stock networkmanager-dinit runs NetworkManager with no log file, and its
-# only backend is syslog -- which this board does not have. Owning the service
-# file (and listing it in backup) keeps the logging edit across upgrades.
-#
-# ⚠ bluez-dinit TOO, AND THE init-* NAMES. This package ships its own
-#   /etc/dinit.d/bluetoothd, exactly as it ships NetworkManager, but used to
-#   declare only the latter -- so nothing knew the two overlapped. Asking pacman
-#   for bluez-dinit then either stopped on the file, or, once this package had
-#   been removed in the same transaction, installed over where it had been
-#   (2026-10-10: an installer asked for both; pacman offered to remove
-#   uconsole-config for networkmanager-dinit, took fourteen boot.d links with
-#   it, and left a box that would not have come back from a reboot). The
-#   init-* names are what the stock packages themselves provide.
-provides=('networkmanager-dinit' 'init-networkmanager' 'bluez-dinit' 'init-bluez')
-conflicts=('networkmanager-dinit' 'init-networkmanager' 'bluez-dinit' 'init-bluez')
-replaces=('networkmanager-dinit')
-install=uconsole-config.install
 options=('!strip' '!debug')
 
 _etc_dinit=(bigcores bluetoothd bluetooth-mt7961 clock-step eth-restore gpu-accel
@@ -53,23 +41,19 @@ _etc_dinit=(bigcores bluetoothd bluetooth-mt7961 clock-step eth-restore gpu-acce
   root-ro uc-repeater-restore uconsole-power watchdog-pet wifi-blackbox
   wifi-regdom wifi-watchdog zram-swap)
 _sudoers=(10-backlight bgclamp eth-toggle uc-repeater wifi-reset)
-
-backup=(
-  "${_etc_dinit[@]/#/etc/dinit.d/}"
+_backup_common=(
   "${_sudoers[@]/#/etc/sudoers.d/}"
   'etc/keyd/default.conf'
   'etc/default/tailscale-accept-routes'
+  'etc/default/uconsole-wifi'
 )
 
-package() {
+# Everything that does not depend on the init system.
+_package_common() {
   local src=$startdir f
 
   for f in "$src"/bin/*; do
     install -Dm755 "$f" "$pkgdir/usr/bin/${f##*/}"
-  done
-
-  for f in "${_etc_dinit[@]}"; do
-    install -Dm644 "$src/dinit.d/$f" "$pkgdir/etc/dinit.d/$f"
   done
 
   # Must match the sudo package's own directory mode, or pacman warns on
@@ -87,11 +71,55 @@ package() {
   install -Dm644 -t "$pkgdir/usr/lib/NetworkManager/conf.d" "$src"/networkmanager/*.conf
   # nm-dispatcher skips scripts that are group/other-writable or not root's.
   install -Dm755 -t "$pkgdir/usr/lib/NetworkManager/dispatcher.d" "$src"/networkmanager/dispatcher.d/*
-  install -Dm644 "$src/default/tailscale-accept-routes" "$pkgdir/etc/default/tailscale-accept-routes"
+  install -Dm644 -t "$pkgdir/etc/default" "$src"/default/*
   install -Dm644 -t "$pkgdir/usr/share/polkit-1/rules.d"    "$src"/polkit/*.rules
   install -Dm644 -t "$pkgdir/usr/share/X11/xorg.conf.d"     "$src"/xorg/*.conf
 
   # A template for the installer, not a live boot file.
   install -Dm644 "$src/boot/extlinux.conf.in" "$pkgdir/usr/share/uconsole-config/extlinux.conf.in"
   install -Dm644 "$src/README.md"             "$pkgdir/usr/share/doc/uconsole-config/README.md"
+}
+
+package_uconsole-config() {
+  pkgdesc="uConsole (Radxa CM5) system bring-up for dinit (Armtix): power, panel, Bluetooth and WiFi recovery"
+  depends=("${_depends[@]}" 'dinit' 'ntp')
+  # The stock networkmanager-dinit runs NetworkManager with no log file, and its
+  # only backend is syslog -- which this board does not have. Owning the service
+  # file (and listing it in backup) keeps the logging edit across upgrades.
+  #
+  # ⚠ bluez-dinit TOO, AND THE init-* NAMES. This package ships its own
+  #   /etc/dinit.d/bluetoothd, exactly as it ships NetworkManager, but used to
+  #   declare only the latter -- so nothing knew the two overlapped. Asking pacman
+  #   for bluez-dinit then either stopped on the file, or, once this package had
+  #   been removed in the same transaction, installed over where it had been
+  #   (2026-10-10: an installer asked for both; pacman offered to remove
+  #   uconsole-config for networkmanager-dinit, took fourteen boot.d links with
+  #   it, and left a box that would not have come back from a reboot). The
+  #   init-* names are what the stock packages themselves provide.
+  provides=('networkmanager-dinit' 'init-networkmanager' 'bluez-dinit' 'init-bluez')
+  conflicts=('networkmanager-dinit' 'init-networkmanager' 'bluez-dinit' 'init-bluez'
+    'uconsole-config-systemd')
+  replaces=('networkmanager-dinit')
+  install=uconsole-config.install
+  backup=("${_etc_dinit[@]/#/etc/dinit.d/}" "${_backup_common[@]}")
+
+  _package_common
+  local f
+  for f in "${_etc_dinit[@]}"; do
+    install -Dm644 "$startdir/dinit.d/$f" "$pkgdir/etc/dinit.d/$f"
+  done
+}
+
+package_uconsole-config-systemd() {
+  pkgdesc="uConsole (Radxa CM5) system bring-up for systemd (Arch Linux ARM): power, panel, Bluetooth and WiFi recovery"
+  depends=("${_depends[@]}" 'systemd')
+  conflicts=('uconsole-config')
+  install=uconsole-config-systemd.install
+  backup=("${_backup_common[@]}")
+
+  _package_common
+  install -Dm644 -t "$pkgdir/usr/lib/systemd/system" "$startdir"/systemd/system/*.service
+  install -Dm644 -t "$pkgdir/usr/lib/systemd/system/bluetooth.service.d" \
+    "$startdir"/systemd/system/bluetooth.service.d/*.conf
+  install -Dm644 -t "$pkgdir/usr/lib/systemd/system-preset" "$startdir"/systemd/system-preset/*.preset
 }

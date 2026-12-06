@@ -5,7 +5,8 @@ supporting both the **CM5** and the **CM5 Lite**, plus an on-device installer to
 the system from SD onto eMMC or NVMe.
 
 This is a **source repository**. It holds patches, kernel config, and build scripts —
-not a kernel tree and not built images. Kernel source is fetched from kernel.org at
+not a kernel tree and not built images. To set up a uConsole from it, see
+[Getting started](#getting-started). Kernel source is fetched from kernel.org at
 build time and the patch series applied on top, so a build is reproducible from this
 repo alone.
 
@@ -14,7 +15,7 @@ repo alone.
 | | |
 |---|---|
 | Kernel base | 7.3.8 (`CONFIG_LOCALVERSION="-ARCH-uc"` → `7.3.8-ARCH-uc`) |
-| Userland | ARMtix / Arch Linux ARM aarch64, dinit |
+| Userland | Kernel: any aarch64 distro, init-agnostic. System package: **Armtix (dinit)**, daily-driven; **Arch Linux ARM (systemd)**, new and untested |
 | Working | display, WiFi, Bluetooth, battery + charge LED, ethernet, NVMe, GPU, reboot, poweroff |
 
 ## Board variants
@@ -53,7 +54,7 @@ on every boot after it.
 
 - Skip for one boot: `bigcores=off` on the kernel command line
 - Re-enable after a self-disable: `rm /var/lib/bigcores/{disabled,attempt}`
-- Log: `/var/log/dinit/bigcores.log`
+- Log: `/var/log/dinit/bigcores.log` (dinit), `journalctl -u uconsole-bigcores` (systemd)
 
 The guard needs `CONFIG_NVMEM_ROCKCHIP_OTP` to read the OTP. With no OTP it leaves the
 pair offline, unless told `bigcores=force`.
@@ -72,6 +73,61 @@ peripheral rail is known to brown out under sustained load.
 
 eMMC is an independent order option on **both** variants — do not assume it is present.
 
+## Getting started
+
+The route from a new uConsole to this setup. The reference device runs **Armtix
+(dinit)** and every step below has been done on it, though spread over months rather
+than in one sitting. **Arch Linux ARM (systemd)** follows the same steps with the
+systemd package, but nobody has done it end to end yet: treat it as a first run, and
+please report what breaks.
+
+You need a uConsole with a Radxa CM5 or CM5 Lite, a microSD card, and an x86_64 Linux
+machine to build the kernel on. **Do not build the kernel on the uConsole** (see
+[Building](#building)).
+
+1. **Boot a stock image from SD.** Flash any image that already boots a uConsole with a
+   Radxa CM5. The reference device started from an ARMtix image. What you keep from it
+   is the vendor U-Boot in the card's first 32 MiB and the extlinux boot partition: this
+   kernel relies on vendor U-Boot (it is what tells a CM5 from a CM5 Lite, see
+   [Board variants](#board-variants)). The BootROM tries SD before eMMC, so nothing on
+   internal storage is touched.
+
+   *Arch Linux ARM:* keep the card's boot partition and replace its root filesystem with
+   Arch Linux ARM's generic aarch64 tarball (`ArchLinuxARM-aarch64-latest.tar.gz`). Do
+   this after step 3, from the build machine, so the new kernel is the one that boots it.
+   Its `linux-aarch64` package is not used by this setup, and its initramfs images fill
+   the small boot partition: remove it, or stop mkinitcpio from writing there.
+
+2. **Build the kernel** as in [Building](#building), then the GPU module against that
+   tree (`packages/uconsole-gpu-accel`, `make KDIR=...`), and stage both:
+   `installer/uconsole-kernel-stage linux-X.Y.Z out gpu_inject.ko`.
+
+3. **Install the kernel** as a new boot entry with `installer/uconsole-kernel-deploy`:
+   on the uConsole (`sudo installer/uconsole-kernel-deploy X.Y.Z deploy-TAG.tar.gz`), or
+   from the build machine onto the mounted card with `--root DIR` (the card's root
+   mounted at `DIR`, its boot partition at `DIR/boot`). It copies the running
+   entry's command line, keeps the old entry, and makes the new one `DEFAULT`. On a CM5
+   Lite add `maxcpus=6` to the new entry's `APPEND` line if it is not there (see
+   [The second A76 pair](#the-second-a76-pair-on-a-cm5-lite)). Reboot; `uname -r` should
+   end in `-ARCH-uc`. There is no boot menu: to roll back, set `DEFAULT` back.
+
+4. **Install the system package** (`packages/uconsole-config`): build it with `makepkg`
+   (it packages on x86_64 too) and install **one** of the two packages it builds:
+   `uconsole-config` on Armtix, `uconsole-config-systemd` on Arch Linux ARM. It needs
+   NetworkManager and enables the services the reference device runs. Then set your WiFi
+   country in `/etc/default/uconsole-wifi`.
+
+5. **CM5 Lite: restore the GPU.** Install `gpu-accel-guard` and the service for your init
+   system, as in [`packages/uconsole-gpu-accel`](packages/uconsole-gpu-accel/README.md).
+   The module itself came with the kernel in step 3. Mesa's panfrost driver does the rest.
+
+6. **Optional: move off the SD.** `installer/uconsole-install` copies the running system
+   to eMMC, or to eMMC boot + NVMe root (see [Installer](#installer)). It needs onboard
+   eMMC, and the SD card stays a rescue disk.
+
+For hardware video decode (Moonlight, mpv), install
+[ffmpeg-v4l2request](https://github.com/clutchboi556/ffmpeg-v4l2request).
+
 ## Why this exists
 
 None of the uConsole's hardware is in mainline. Upstream ships the Radxa CM5 module
@@ -88,9 +144,11 @@ packages/linux-uconsole/
 packages/uconsole-gpu-accel/
   gpu_inject.c        runtime DT overlay — Lite only, no-ops on full CM5
   gpu-accel-guard     boot integration with a try-once loop breaker
+  gpu-accel.dinit / gpu-accel.service   the guard's service, per init system
 packages/uconsole-config/
-  PKGBUILD            pacman package (aarch64) -- the way to install all of it
-  dinit.d/ bin/       services + helpers: power, panel, BT, WiFi recovery
+  PKGBUILD            builds uconsole-config (dinit) and uconsole-config-systemd
+  bin/                helpers: power, panel, BT, WiFi recovery
+  dinit.d/ systemd/   the same services for each init system
   modprobe/ udev/     kernel-module and device policy
   sudoers/ polkit/    NOPASSWD helpers, NetworkManager control for wheel
   networkmanager/ keyd/ xorg/ boot/

@@ -1,0 +1,13 @@
+# Sets the WiFi regulatory domain (COUNTRY in /etc/default/uconsole-wifi)
+# before NetworkManager starts, so 5 GHz works.
+[Unit]
+Description=uConsole: set the WiFi regulatory domain
+Before=NetworkManager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/wifi-regdom
+
+[Install]
+WantedBy=multi-user.target

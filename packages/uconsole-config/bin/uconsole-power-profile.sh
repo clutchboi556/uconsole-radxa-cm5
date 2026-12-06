@@ -1,7 +1,7 @@
 #!/bin/sh
 /usr/bin/uconsole-cpu-tune.sh 2>/dev/null || true
 # uConsole AC/battery power profile.
-# Triggered by udev on power_supply changes and once at boot by dinit.
+# Triggered by udev on power_supply changes and at boot by uconsole-power-follow.
 #
 # REWRITTEN 2026-07-18 after measuring actual draw with uconsole-powermeter.sh
 # (see [[uconsole-power-mgmt]] for the full table).  Measured, on battery, idle:

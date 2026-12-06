@@ -1,0 +1,19 @@
+# zram swap, half of RAM, zstd. Disable this if you use zram-generator.
+#
+# DefaultDependencies=no: an ordinary service is ordered after sysinit.target,
+# which itself comes after swap.target, so Before=swap.target would be a cycle.
+[Unit]
+Description=uConsole: zram swap
+DefaultDependencies=no
+After=local-fs.target systemd-modules-load.service
+Before=swap.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/uconsole-zram start
+ExecStop=/usr/bin/uconsole-zram stop
+
+[Install]
+WantedBy=swap.target

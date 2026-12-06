@@ -1,0 +1,10 @@
+# Read by /usr/bin/wifi-regdom at boot.
+#
+# COUNTRY is the ISO 3166 code of the country the device is used in. It sets
+# the 802.11 regulatory domain: which channels and transmit power are legal
+# there. Without it the radio stays in the "world" domain, where 5 GHz is
+# passive-scan only and the card cannot join most 5 GHz networks.
+#
+# The cfg80211 module default (/usr/lib/modprobe.d/cfg80211-regdom.conf) is
+# also US; to change it too, copy that file to /etc/modprobe.d/ and edit it.
+COUNTRY=US
