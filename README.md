@@ -104,10 +104,19 @@ SD card first, so the card simply takes over while it is inserted.
      ARM's `ArchLinuxARM-aarch64-latest.tar.gz` (from archlinuxarm.org), or an Armtix
      dinit tarball
 
+   - with `--install`, the system package from step 4 baked in, so the card boots with
+     NetworkManager and WiFi working (recommended: otherwise there is no WiFi to download
+     it with). Build the package first (`makepkg` in `packages/uconsole-config`). This
+     runs pacman inside the new root, so it needs network access and, on an x86_64
+     machine, qemu-user with the aarch64 binfmt registered (`qemu-user-static` plus its
+     binfmt package on most distros). It also installs the GPU guard from step 5.
+
    ```sh
    lsblk                                   # find the card, e.g. /dev/sdX
    sudo installer/uconsole-make-sd --ver 7.3.8 --kernel out/deploy-738.tar.gz \
-        --rootfs ArchLinuxARM-aarch64-latest.tar.gz /dev/sdX
+        --rootfs ArchLinuxARM-aarch64-latest.tar.gz \
+        --install packages/uconsole-config/uconsole-config-systemd-*.pkg.tar.* \
+        --country US /dev/sdX
    ```
 
    It asks before erasing. To make an image file instead (to flash later with `dd` or a
@@ -122,17 +131,21 @@ SD card first, so the card simply takes over while it is inserted.
    `7.3.8-ARCH-uc`. Log in with the root filesystem's default account (Arch Linux ARM:
    `alarm`/`alarm`, root password `root`; change both).
 
-   *Arch Linux ARM:* its own kernel package, `linux-aarch64`, is in the tarball but is
-   never booted. Remove it (`pacman -R linux-aarch64`), or its upgrades will try to put
-   another kernel and initramfs on the small `/boot` partition.
+   With `--install`, connect to WiFi with `nmtui` and skip to step 6.
 
-4. **Install the system package** (`packages/uconsole-config`): build it with `makepkg`
+   *Arch Linux ARM without `--install`:* its own kernel package, `linux-aarch64`, is in
+   the tarball but is never booted. Remove it (`pacman -R linux-aarch64`), or its
+   upgrades will try to put another kernel and initramfs on the small `/boot` partition.
+   (`--install` removes it for you.)
+
+4. **Install the system package**, if `--install` did not already
+   (`packages/uconsole-config`): build it with `makepkg`
    (it packages on x86_64 too) and install **one** of the two packages it builds:
    `uconsole-config` on Armtix, `uconsole-config-systemd` on Arch Linux ARM. It needs
    NetworkManager and enables the services the reference device runs. Then set your WiFi
    country in `/etc/default/uconsole-wifi`.
 
-5. **CM5 Lite: restore the GPU.** Install `gpu-accel-guard` and the service for your init
+5. **CM5 Lite: restore the GPU** (`--install` did this too). Install `gpu-accel-guard` and the service for your init
    system, as in [`packages/uconsole-gpu-accel`](packages/uconsole-gpu-accel/README.md).
    The module itself came with the kernel. Mesa's panfrost driver does the rest.
 

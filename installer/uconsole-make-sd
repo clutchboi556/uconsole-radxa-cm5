@@ -4,7 +4,8 @@
 # tarball (Armtix or Arch Linux ARM), and a kernel staged by uconsole-kernel-stage.
 #
 #   usage: uconsole-make-sd --ver X.Y.Z --kernel DEPLOY.tar.gz --rootfs ROOTFS.tar.* \
-#                           [--size SIZE] [--uboot-deb FILE] [--yes] TARGET
+#                           [--install PKG]... [--country CC] [--size SIZE]
+#                           [--uboot-deb FILE] [--yes] TARGET
 #
 # TARGET   a whole block device (/dev/sdX, /dev/mmcblkN) -- EVERYTHING ON IT IS ERASED --
 #          or an image file to create (needs --size, e.g. 8G), to flash later with dd.
@@ -12,6 +13,16 @@
 # --kernel deploy-TAG.tar.gz from uconsole-kernel-stage (Image, DTB, modules)
 # --rootfs a root filesystem tarball, e.g. Arch Linux ARM's
 #          ArchLinuxARM-aarch64-latest.tar.gz, or an Armtix dinit tarball
+# --install    a pacman package file to install into the root, with its dependencies
+#              from the distro's repositories; repeat for more. Meant for this repo's
+#              uconsole-config-systemd (Arch Linux ARM) or uconsole-config (Armtix),
+#              so the card boots with NetworkManager and the uConsole services, and
+#              WiFi works without a cable. Needs network access, and on a non-aarch64
+#              host qemu-user with the aarch64 binfmt registered with the F flag.
+#              Before installing it updates the root (pacman -Syu) and removes the
+#              distro's own kernel packages, which this setup never boots.
+#              It also installs gpu-accel-guard and its service from this repo.
+# --country    ISO country code for the WiFi regulatory domain (default US)
 # --uboot-deb  Radxa's u-boot-rknext .deb, if already downloaded (else fetched)
 # --yes    do not ask before erasing a block device
 #
@@ -50,7 +61,8 @@ APPEND_REST="rootwait rw console=tty1 fbcon=rotate:1 maxcpus=6"
 die()  { echo "uconsole-make-sd: $*" >&2; exit 1; }
 say()  { echo ":: $*"; }
 
-VER= KTB= ROOTFS= SIZE= DEB= YES=0
+VER= KTB= ROOTFS= SIZE= DEB= YES=0 COUNTRY= INSTALL=()
+REPO=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 while [ $# -gt 0 ]; do
     case $1 in
         --ver)       VER=$2; shift 2 ;;
@@ -58,6 +70,8 @@ while [ $# -gt 0 ]; do
         --rootfs)    ROOTFS=$(readlink -m "$2"); shift 2 ;;
         --size)      SIZE=$2; shift 2 ;;
         --uboot-deb) DEB=$(readlink -m "$2"); shift 2 ;;
+        --install)   INSTALL+=("$(readlink -m "$2")"); shift 2 ;;
+        --country)   COUNTRY=$2; shift 2 ;;
         --yes)       YES=1; shift ;;
         -h|--help)   sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
         -*)          die "unknown option $1" ;;
@@ -69,6 +83,12 @@ TARGET=$1
 [ -n "$VER" ] && [ -n "$KTB" ] && [ -n "$ROOTFS" ] || die "--ver, --kernel and --rootfs are required"
 [ -f "$KTB" ] || die "no kernel tarball $KTB"
 [ -f "$ROOTFS" ] || die "no rootfs tarball $ROOTFS"
+for f in ${INSTALL[@]+"${INSTALL[@]}"}; do [ -f "$f" ] || die "no package file $f"; done
+[ -z "$COUNTRY" ] || [[ $COUNTRY =~ ^[A-Z]{2}$ ]] || die "--country wants a two-letter code like DE"
+if [ ${#INSTALL[@]} -gt 0 ] && [ "$(uname -m)" != aarch64 ]; then
+    grep -qs '^flags:.*F' /proc/sys/fs/binfmt_misc/qemu-aarch64 ||
+        die "--install on $(uname -m) needs qemu-user (qemu-aarch64) registered in binfmt_misc with the F flag"
+fi
 [ "$(id -u)" = 0 ] || die "run as root (or, for an image file, inside unshare --map-auto --map-root-user)"
 for t in sfdisk mke2fs depmod bsdtar sha256sum dd; do
     command -v "$t" >/dev/null || die "missing tool: $t"
@@ -163,6 +183,81 @@ PARTUUID=$PROOT  /      ext4  defaults,noatime  0 1
 PARTUUID=$PBOOT  /boot  ext4  defaults,noatime  0 2
 EOF
 
+# ---- packages (optional) ---------------------------------------------------
+# Run a command inside the staged root: own mount and pid namespaces, so the
+# mounts vanish with it; qemu (binfmt F flag) runs the aarch64 binaries.
+in_root() {
+    unshare --mount --pid --fork --kill-child -- /bin/bash -c '
+        set -e; r=$1; shift
+        mount --bind "$r" "$r"
+        mount --rbind /dev "$r/dev"
+        mount -t proc proc "$r/proc"
+        mount -t tmpfs tmpfs "$r/tmp"
+        mount -t tmpfs tmpfs "$r/run"
+        exec chroot "$r" /usr/bin/env -i HOME=/root LANG=C.UTF-8 TERM=dumb \
+            PATH=/usr/local/sbin:/usr/local/bin:/usr/bin "$@"' _ "$R" "$@"
+}
+
+if [ -e "$R/usr/lib/systemd/systemd" ]; then INIT=systemd; else INIT=dinit; fi
+
+if [ ${#INSTALL[@]} -gt 0 ]; then
+    say "installing packages into the root ($INIT) -- under qemu this takes a while"
+    # resolv.conf is often a link into /run (systemd-resolved): park it, give
+    # pacman the host's resolver, put it back afterwards.
+    rc=$R/etc/resolv.conf; parked=
+    if [ -L "$rc" ] || [ -e "$rc" ]; then mv "$rc" "$rc.make-sd"; parked=1; fi
+    cp -L /etc/resolv.conf "$rc"
+    # Not /tmp: in_root mounts a fresh tmpfs there.
+    P=/var/tmp/make-sd-pkgs
+    mkdir -p "$R$P"; cp "${INSTALL[@]}" "$R$P/"
+    files=$(for f in "${INSTALL[@]}"; do printf ' %s/%s' "$P" "${f##*/}"; done)
+    pkgnames=$(for f in "${INSTALL[@]}"; do bsdtar -xOf "$f" .PKGINFO | sed -n 's/^pkgname = //p'; done)
+    in_root /bin/bash -c "
+        set -e
+        pacman-key --init >/dev/null 2>&1
+        pacman-key --populate >/dev/null 2>&1
+        # The distro's kernels: never booted here, and their upgrades would
+        # write initramfs images to the small /boot partition.
+        old=\$(pacman -Qoq /usr/lib/modules/*/ 2>/dev/null | sort -u | grep -v '^\$' || true)
+        if [ -n \"\$old\" ]; then echo '   removing distro kernel packages:' \$old; pacman -Rn --noconfirm \$old >/dev/null; fi
+        pacman -Syu --noconfirm --disable-sandbox
+        pacman -U --noconfirm --needed --disable-sandbox $files
+        pacman -Scc --noconfirm >/dev/null
+    " || die "installing packages into the root failed"
+    rm -rf "${R:?}$P"
+    # Trust nothing above: check each package really is installed.
+    for n in $pkgnames; do
+        in_root pacman -Q "$n" >/dev/null 2>&1 || die "package $n is not installed in the root"
+        echo "   installed: $(in_root pacman -Q "$n")"
+    done
+    rm -f "$rc"; [ -n "$parked" ] && mv "$rc.make-sd" "$rc"
+    # Removing the distro kernel must not have touched our module tree.
+    [ -d "$R/usr/lib/modules/$KVER" ] || die "lost /usr/lib/modules/$KVER during package install"
+
+    # gpu-accel-guard + its service: restores the GPU on a CM5 Lite, a no-op on a CM5.
+    G=$REPO/packages/uconsole-gpu-accel
+    if [ -f "$G/gpu-accel-guard" ]; then
+        install -Dm755 "$G/gpu-accel-guard" "$R/usr/local/bin/gpu-accel-guard"
+        if [ "$INIT" = systemd ]; then
+            install -Dm644 "$G/gpu-accel.service" "$R/etc/systemd/system/gpu-accel.service"
+            mkdir -p "$R/etc/systemd/system/multi-user.target.wants"
+            ln -sf ../gpu-accel.service "$R/etc/systemd/system/multi-user.target.wants/gpu-accel.service"
+        else
+            install -Dm644 "$G/gpu-accel.dinit" "$R/etc/dinit.d/gpu-accel"
+            mkdir -p "$R/etc/dinit.d/boot.d"; ln -sf ../gpu-accel "$R/etc/dinit.d/boot.d/gpu-accel"
+        fi
+        echo "   gpu-accel-guard enabled ($INIT)"
+    fi
+fi
+
+if [ -n "$COUNTRY" ]; then
+    f=$R/etc/default/uconsole-wifi
+    if [ -f "$f" ]; then sed -i "s/^COUNTRY=.*/COUNTRY=$COUNTRY/" "$f"; else
+        mkdir -p "${f%/*}"; echo "COUNTRY=$COUNTRY" > "$f"; fi
+    echo "   WiFi country: $COUNTRY"
+fi
+chown -R 0:0 "$R/usr/lib/modules/$KVER"
+
 # ---- /boot -----------------------------------------------------------------
 B=$WORK/boot
 mkdir -p "$B/extlinux"
@@ -217,5 +312,7 @@ cat <<EOF
    kernel      $KVER  (extlinux DEFAULT $LABEL)
    root        PARTUUID=$PROOT, rootfs $(basename "$ROOTFS")
 Next: put the card in the uConsole and power on. The BootROM tries SD before eMMC.
-Then install the system package (packages/uconsole-config) -- see README, Getting started.
 EOF
+if [ ${#INSTALL[@]} -eq 0 ]; then
+    echo "Then install the system package (packages/uconsole-config) -- see README, Getting started."
+fi
