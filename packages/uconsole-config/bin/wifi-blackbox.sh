@@ -76,10 +76,10 @@ sample() {
     nmconn=$(nmcli -t -g GENERAL.CONNECTION dev show "$DEV" 2>/dev/null)
     devauto=$(nmcli -t -g GENERAL.AUTOCONNECT dev show "$DEV" 2>/dev/null)
 
-    # Both home profiles carry the same SSID; which one may autoconnect is the
+    # The normal and -pinned profiles carry the same SSID; which one may autoconnect is the
     # single most load-bearing fact in every incident so far.
-    profiles=$(nmcli -t -f NAME,AUTOCONNECT,AUTOCONNECT-PRIORITY con show 2>/dev/null \
-               | awk -F: '/^home/{printf "%s=%s/%s ", $1, $2, $3}')
+    profiles=$(nmcli -t -f TYPE,NAME,AUTOCONNECT,AUTOCONNECT-PRIORITY con show 2>/dev/null \
+               | awk -F: '$1 == "802-11-wireless" {printf "%s=%s/%s ", $2, $3, $4}')
 
     # --rescan no reads NM's cache only. This is literally what the tray shows,
     # so "AP list emptied and never refilled" shows up here as bss=0.

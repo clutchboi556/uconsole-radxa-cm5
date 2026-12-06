@@ -7,5 +7,6 @@
 #
 # The MAC is what tells this LAN apart from any other network that reuses the
 # same addresses. Find it with:  ip neigh show <gateway>
-LAN_GW=192.168.50.1
-LAN_GW_MAC=aa:bb:cc:dd:ee:ff
+# Example:  LAN_GW=192.168.1.1   LAN_GW_MAC=aa:bb:cc:dd:ee:ff
+LAN_GW=
+LAN_GW_MAC=

@@ -13,13 +13,14 @@ set -u
 STA_IF=wlan0
 AP_IF=ap0
 PHY=phy0
-AP_MAC=02:00:00:00:00:01          # wlan0's MAC with the locally-administered bit set
+AP_MAC=                           # empty = wlan0's MAC with the locally-administered bit set
 AP_NET=192.168.99
 AP_ADDR=$AP_NET.1
-CON_REPEATER=home-pinned
-CON_NORMAL=home
+CON_NORMAL=        # empty = the WiFi profile wlan0 is on (see below)
+CON_REPEATER=      # empty = "$CON_NORMAL-pinned"
 RUN=/run/uc-repeater
 STATE=/var/lib/uc-repeater/state
+CON_SAVED=/var/lib/uc-repeater/con-normal
 CONF=/etc/uc-repeater.conf
 LOG=/var/log/uc-repeater.log
 
@@ -33,6 +34,30 @@ PIN_CHAN=auto        # auto, or a fixed NON-DFS channel: 1-11, 36-48, or 149-165
 PIN_FALLBACK=11      # used when auto finds no usable BSS
 TOGGLE_DEBOUNCE=5    # seconds after a toggle finishes during which toggle is ignored
 [ -r "$CONF" ] && . "$CONF"
+
+# Defaults that depend on this machine, unless the conf file set them.
+if [ -z "$AP_MAC" ]; then
+	m=$(cat "/sys/class/net/$STA_IF/address" 2>/dev/null)
+	[ -n "$m" ] && AP_MAC=$(printf '%02x:%s' $(( 0x${m%%:*} | 0x02 )) "${m#*:}")
+fi
+if [ -z "$CON_NORMAL" ]; then
+	# The profile wlan0 is on now (minus "-pinned" while the repeater is up),
+	# remembered in CON_SAVED for runs where wlan0 is not connected (boot-time
+	# restore). Last resort: the most recently used saved WiFi profile -- NM's
+	# timestamps are unreliable before the clock is set, hence the file first.
+	# Set CON_NORMAL in $CONF to skip all of this.
+	CON_NORMAL=$(nmcli -t -g GENERAL.CONNECTION dev show "$STA_IF" 2>/dev/null)
+	CON_NORMAL=${CON_NORMAL%-pinned}
+	if [ -n "$CON_NORMAL" ]; then
+		[ -w "${CON_SAVED%/*}" ] && [ "$(cat "$CON_SAVED" 2>/dev/null)" != "$CON_NORMAL" ] &&
+			printf '%s\n' "$CON_NORMAL" > "$CON_SAVED"
+	else
+		CON_NORMAL=$(cat "$CON_SAVED" 2>/dev/null)
+	fi
+	[ -n "$CON_NORMAL" ] || CON_NORMAL=$(nmcli -t -f TIMESTAMP,TYPE,NAME con show 2>/dev/null |
+		awk -F: '$2 == "802-11-wireless" && $3 !~ /-pinned$/' | sort -t: -k1,1nr | head -1 | cut -d: -f3-)
+fi
+[ -n "$CON_REPEATER" ] || CON_REPEATER=$CON_NORMAL-pinned
 
 # Everything lands in $LOG, whoever ran us: interactively, from the waybar
 # button, or from the uc-repeater-restore dinit service. hostapd (-f) and
@@ -132,7 +157,7 @@ is_up() {
 #
 # CON_REPEATER exists ONLY while the repeater is up. It used to be a permanent
 # saved profile, and since it carries the same SSID as CON_NORMAL the omarchy
-# network panel shows the two as one "home" entry -- and clicking that entry
+# network panel shows the two as one entry -- and clicking that entry
 # activated the PINNED one (2.4 GHz ch 11, ~-79 dBm) instead of the 5 GHz AP a
 # foot away. autoconnect=no never protected against that: it was a manual
 # activation. Seen repeatedly on 2026-09-29. So now: clone it fresh from

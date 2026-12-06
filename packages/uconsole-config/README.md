@@ -177,9 +177,10 @@ in `backup=`. `networkmanager-dinit` contains nothing else.
 NATs its clients (`hostapd` + `dnsmasq` + `nftables`, all optdepends). The
 mt7921 allows STA + AP on **one channel only**, and it cannot run an AP on a
 DFS channel, so while the repeater is up the uplink is pinned to one channel
-through a second profile, `home-pinned`. The names are `CON_NORMAL` and
-`CON_REPEATER` at the top of the script. The AP's SSID, PSK and pin go in
-`/etc/uc-repeater.conf` (root, 0600, not shipped).
+through a second, temporary profile, `<normal>-pinned`. The normal profile
+(`CON_NORMAL`) defaults to the WiFi profile `wlan0` is on, and the AP's MAC to
+`wlan0`'s with the locally-administered bit set. The AP's SSID, PSK and pin, and
+any of those names, go in `/etc/uc-repeater.conf` (root, 0600, not shipped).
 
 - **The channel is chosen at `up` (`PIN_CHAN=auto`, the default).** `up` scans
   and pins to the strongest BSS of the normal profile's SSID on a channel the

@@ -4,7 +4,7 @@
 # Why this exists: wireless-regdb was never installed on this box, so cfg80211
 # came up with country 00 (WORLD). Under WORLD every 5 GHz band is flagged
 # NO-IR/PASSIVE-SCAN and TX power is clamped to 20 dBm, so the card could not
-# initiate on the 5 GHz BSSes of the "home" mesh. Each roam attempt onto one
+# initiate on the 5 GHz BSSes of the home mesh. Each roam attempt onto one
 # failed authentication, wpa_supplicant pushed that BSSID onto its ignore list,
 # and the ignore timer escalated 10s -> 60s -> 120s until every BSS for the
 # SSID was ignored at once -- a total drop with nothing left to auto-reconnect

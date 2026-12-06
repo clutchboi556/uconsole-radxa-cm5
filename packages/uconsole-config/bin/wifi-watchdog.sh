@@ -2,7 +2,7 @@
 # wifi-watchdog -- reset the MT7961 when it goes mute.
 #
 # The signature, caught by wifi-blackbox on 2026-09-20: NM keeps activating
-# `home`, each attempt fails in ~20 s, and the radio emits NOTHING -- no scan,
+# the home profile, each attempt fails in ~20 s, and the radio emits NOTHING -- no scan,
 # no authenticate, no associate -- for 15 minutes. A healthy radio that is
 # merely out of range still scans (NM scans every 10-120 s while disconnected),
 # so "not connected AND no radio activity" separates a wedged chip from bad RF.
