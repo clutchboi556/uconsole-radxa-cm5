@@ -13,7 +13,7 @@ repo alone.
 
 | | |
 |---|---|
-| Kernel base | 7.3.6 (`CONFIG_LOCALVERSION="-ARCH-uc"` → `7.3.6-ARCH-uc`) |
+| Kernel base | 7.3.8 (`CONFIG_LOCALVERSION="-ARCH-uc"` → `7.3.8-ARCH-uc`) |
 | Userland | ARMtix / Arch Linux ARM aarch64, dinit |
 | Working | display, WiFi, Bluetooth, battery + charge LED, ethernet, NVMe, GPU, reboot, poweroff |
 
@@ -147,8 +147,8 @@ Note that **no GPU driver is patched**. `panthor` is unmodified upstream; see
 Cross-compiling on an x86_64 host is the tested path.
 
 ```sh
-curl -O https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.6.tar.xz
-tar -xf linux-7.3.6.tar.xz && cd linux-7.3.6
+curl -O https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.8.tar.xz
+tar -xf linux-7.3.8.tar.xz && cd linux-7.3.8
 git apply ../packages/linux-uconsole/patches/*.patch
 cp ../packages/linux-uconsole/config .config
 export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
@@ -402,6 +402,20 @@ Same module set as 7.3.5. Built on the workstation in 10 min.
 
 > **Booted and verified on hardware 2026-11-24.** `7.3.6-ARCH-uc` on a CM5 Lite, through an
 > ordinary reboot from 7.3.5: `nproc` 8 with `cpu6`/`cpu7` at capacity 1024,
+> `Mali-G610 MC4 (Panfrost)` via `eglinfo` with `gpu_inject` and `nvmem_rockchip_otp` loaded,
+> `/dev/zram0` swapping with `zstd`, WiFi on 5300 MHz, Bluetooth powered with 0009 active
+> (`mediatek: ACL TX endpoint 0x01 -> 0x02`), battery charging, NVMe root.
+
+### 7.3.6 → 7.3.7 → 7.3.8: no patch changes
+
+All ten patches apply to 7.3.7 and 7.3.8 with no fuzz (line offsets only), and neither
+release changes the DTB. `olddefconfig` adds `CONFIG_ARM64_WORKAROUND_BROKEN_AMU_CORECNT=y`
+and `CONFIG_ARM64_ERRATUM_2738461=y` in 7.3.7 and drops `CONFIG_PHY_GOOGLE_USB` (removed
+upstream) in 7.3.8, plus the rustc stamp. 3609 modules. Both were cross-built on the
+workstation in about 11 min, and 7.3.7 ran on hardware from 2026-12-02 until 7.3.8 replaced it.
+
+> **Booted and verified on hardware 2026-12-06.** `7.3.8-ARCH-uc` on a CM5 Lite, through an
+> ordinary reboot from 7.3.7: `nproc` 8 with `cpu6`/`cpu7` at capacity 1024,
 > `Mali-G610 MC4 (Panfrost)` via `eglinfo` with `gpu_inject` and `nvmem_rockchip_otp` loaded,
 > `/dev/zram0` swapping with `zstd`, WiFi on 5300 MHz, Bluetooth powered with 0009 active
 > (`mediatek: ACL TX endpoint 0x01 -> 0x02`), battery charging, NVMe root.
