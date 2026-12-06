@@ -102,14 +102,43 @@ machine to build the kernel on. **Do not build the kernel on the uConsole** (see
    tree (`packages/uconsole-gpu-accel`, `make KDIR=...`), and stage both:
    `installer/uconsole-kernel-stage linux-X.Y.Z out gpu_inject.ko`.
 
-3. **Install the kernel** as a new boot entry with `installer/uconsole-kernel-deploy`:
-   on the uConsole (`sudo installer/uconsole-kernel-deploy X.Y.Z deploy-TAG.tar.gz`), or
-   from the build machine onto the mounted card with `--root DIR` (the card's root
-   mounted at `DIR`, its boot partition at `DIR/boot`). It copies the running
-   entry's command line, keeps the old entry, and makes the new one `DEFAULT`. On a CM5
-   Lite add `maxcpus=6` to the new entry's `APPEND` line if it is not there (see
-   [The second A76 pair](#the-second-a76-pair-on-a-cm5-lite)). Reboot; `uname -r` should
-   end in `-ARCH-uc`. There is no boot menu: to roll back, set `DEFAULT` back.
+3. **Install the kernel.** Step 2 left you a tarball such as `out/deploy-738.tar.gz`
+   (for 7.3.8). `installer/uconsole-kernel-deploy` adds it to the card as a *new* boot
+   entry: your current kernel and its entry stay exactly as they are, so you can always
+   go back. Do it one of two ways.
+
+   **On the uConsole** (it is booted from the card): copy the tarball and its `.sha256`
+   over, then
+
+   ```sh
+   sudo installer/uconsole-kernel-deploy 7.3.8 deploy-738.tar.gz
+   ```
+
+   **From the build machine**, with the card in a reader: mount its root partition, then
+   its boot partition inside that, and point `--root` at it. Find the partitions with
+   `lsblk -f` (the boot partition is the small one, with `extlinux/` on it); `sdX1` and
+   `sdX2` below are only examples:
+
+   ```sh
+   sudo mount /dev/sdX2 /mnt              # the card's root partition
+   sudo mount /dev/sdX1 /mnt/boot         # the card's boot partition
+   sudo installer/uconsole-kernel-deploy --root /mnt 7.3.8 out/deploy-738.tar.gz
+   sudo umount /mnt/boot /mnt
+   ```
+
+   Either way the new entry boots the new kernel with the same kernel command line as
+   the current one, and becomes the default.
+
+   **CM5 Lite only:** open `/boot/extlinux/extlinux.conf`, find the new entry
+   (`LABEL uconsole738`), and make sure its `APPEND` line ends with `maxcpus=6`. Without
+   it the second pair of big cores starts with no safety check (see
+   [The second A76 pair](#the-second-a76-pair-on-a-cm5-lite)).
+
+   Boot the uConsole and check: `uname -r` should print `7.3.8-ARCH-uc`.
+
+   **If it does not boot:** there is no boot menu on this hardware. Put the card in the
+   build machine, open `extlinux.conf` on its boot partition, and change the `DEFAULT`
+   line back to the old entry's label.
 
 4. **Install the system package** (`packages/uconsole-config`): build it with `makepkg`
    (it packages on x86_64 too) and install **one** of the two packages it builds:
