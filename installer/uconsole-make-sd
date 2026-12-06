@@ -1,0 +1,221 @@
+#!/bin/bash
+# uconsole-make-sd -- build a bootable uConsole (Radxa CM5 / CM5 Lite) SD card
+# from scratch, on another Linux machine: Radxa's bootloader, a root filesystem
+# tarball (Armtix or Arch Linux ARM), and a kernel staged by uconsole-kernel-stage.
+#
+#   usage: uconsole-make-sd --ver X.Y.Z --kernel DEPLOY.tar.gz --rootfs ROOTFS.tar.* \
+#                           [--size SIZE] [--uboot-deb FILE] [--yes] TARGET
+#
+# TARGET   a whole block device (/dev/sdX, /dev/mmcblkN) -- EVERYTHING ON IT IS ERASED --
+#          or an image file to create (needs --size, e.g. 8G), to flash later with dd.
+# --ver    kernel version of the deploy tarball, e.g. 7.3.8
+# --kernel deploy-TAG.tar.gz from uconsole-kernel-stage (Image, DTB, modules)
+# --rootfs a root filesystem tarball, e.g. Arch Linux ARM's
+#          ArchLinuxARM-aarch64-latest.tar.gz, or an Armtix dinit tarball
+# --uboot-deb  Radxa's u-boot-rknext .deb, if already downloaded (else fetched)
+# --yes    do not ask before erasing a block device
+#
+# Run as root. For an image file it also runs unprivileged inside
+#   unshare --map-auto --map-root-user  (files land in the image owned by root).
+#
+# What the card ends up as (the layout uconsole-install and uconsole-kernel-deploy expect):
+#   sectors 64..       Radxa idbloader (DDR init + SPL)       -- before any partition
+#   sector  16384..    Radxa u-boot.itb (U-Boot + TF-A)
+#   p1  32 MiB, 512 MiB  ext4 "ucboot"  /boot: Image.TAG, DTB, extlinux/extlinux.conf
+#   p2  rest             ext4 "ucroot"  /    : the rootfs, plus /usr/lib/modules/KVER
+#   MBR; root=PARTUUID=<disk id>-02 on the kernel command line, fstab by PARTUUID.
+#
+# The bootloader is Radxa's official u-boot-rknext 2017.09-35 build for the CM5 on
+# the RPi CM4 IO board (radxa-cm5-rpi-cm4-io), pinned by sha256 below. It is byte-
+# identical to the one on AK-Rex's ClockworkRadxa Debian 12 image, the image the
+# reference device started from. Source: github.com/radxa/u-boot (rknext branch,
+# f73b1ee); package: github.com/radxa-pkg/u-boot-rknext, release 2017.09-35.
+# It reads extlinux/extlinux.conf from the first partition that has one, with no
+# menu: DEFAULT is the kernel that boots.
+#
+# No initramfs: the kernel mounts root with built-in drivers (see installer/README.md).
+set -euo pipefail
+
+UBOOT_TAG=2017.09-35
+UBOOT_DEB=u-boot-rknext_2017.09-35-f73b1ee_arm64.deb
+UBOOT_URL=https://github.com/radxa-pkg/u-boot-rknext/releases/download/$UBOOT_TAG/$UBOOT_DEB
+UBOOT_BOARD=radxa-cm5-rpi-cm4-io
+IDB_SHA=06a91497ff8cbf1f78cfdb05b345924d67b5222b328e122ef4d617ea9e3aa3d9
+ITB_SHA=0ecb125bfea479e3ae44c1bfc30b2abcc22d2466548f9cd4696742f38be01099
+
+BOOT_START=65536          # sectors: 32 MiB, past u-boot.itb (ends near sector 19250)
+BOOT_SIZE=1048576         # sectors: 512 MiB, room for ~8 kernels
+APPEND_REST="rootwait rw console=tty1 fbcon=rotate:1 maxcpus=6"
+
+die()  { echo "uconsole-make-sd: $*" >&2; exit 1; }
+say()  { echo ":: $*"; }
+
+VER= KTB= ROOTFS= SIZE= DEB= YES=0
+while [ $# -gt 0 ]; do
+    case $1 in
+        --ver)       VER=$2; shift 2 ;;
+        --kernel)    KTB=$(readlink -m "$2"); shift 2 ;;
+        --rootfs)    ROOTFS=$(readlink -m "$2"); shift 2 ;;
+        --size)      SIZE=$2; shift 2 ;;
+        --uboot-deb) DEB=$(readlink -m "$2"); shift 2 ;;
+        --yes)       YES=1; shift ;;
+        -h|--help)   sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+        -*)          die "unknown option $1" ;;
+        *)           break ;;
+    esac
+done
+[ $# -eq 1 ] || die "need exactly one TARGET (see --help)"
+TARGET=$1
+[ -n "$VER" ] && [ -n "$KTB" ] && [ -n "$ROOTFS" ] || die "--ver, --kernel and --rootfs are required"
+[ -f "$KTB" ] || die "no kernel tarball $KTB"
+[ -f "$ROOTFS" ] || die "no rootfs tarball $ROOTFS"
+[ "$(id -u)" = 0 ] || die "run as root (or, for an image file, inside unshare --map-auto --map-root-user)"
+for t in sfdisk mke2fs depmod bsdtar sha256sum dd; do
+    command -v "$t" >/dev/null || die "missing tool: $t"
+done
+
+KVER=$VER-ARCH-uc; TAG=${VER//./}; LABEL=uconsole$TAG
+IMG=Image.$TAG; DTB=rk3588s-radxa-cm5-uconsole-$TAG.dtb
+
+# ---- target ----------------------------------------------------------------
+if [ -b "$TARGET" ]; then
+    [ -z "$SIZE" ] || die "--size is only for image files"
+    case $(lsblk -no TYPE "$TARGET" | head -1) in disk) ;; *) die "$TARGET is not a whole disk" ;; esac
+    grep -q "^$TARGET" /proc/mounts && die "$TARGET (or a partition of it) is mounted; unmount it first"
+    BYTES=$(blockdev --getsize64 "$TARGET")
+    if [ "$YES" != 1 ]; then
+        lsblk -o NAME,SIZE,MODEL,LABEL,MOUNTPOINTS "$TARGET"
+        read -r -p "ERASE everything on $TARGET? Type yes: " a
+        [ "$a" = yes ] || die "not confirmed"
+    fi
+else
+    [ ! -e "$TARGET" ] || die "$TARGET exists; give a new image file name or a block device"
+    [ -n "$SIZE" ] || die "creating image file $TARGET: --size is required (e.g. 8G)"
+    truncate -s "$SIZE" "$TARGET"
+    BYTES=$(stat -c %s "$TARGET")
+fi
+SECTORS=$(( BYTES / 512 ))
+ROOT_START=$(( BOOT_START + BOOT_SIZE ))
+# MBR: leave the last MiB alone (backup tables of a later GPT, cheap card fudge).
+ROOT_SIZE=$(( (SECTORS - ROOT_START - 2048) / 2048 * 2048 ))
+[ "$ROOT_SIZE" -gt $(( 2 * 1024 * 2048 )) ] || die "target too small: need at least ~3 GiB"
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/uconsole-make-sd.XXXXXX")
+trap 'rm -rf "$WORK"' EXIT
+
+# ---- bootloader ------------------------------------------------------------
+if [ -z "$DEB" ]; then
+    command -v curl >/dev/null || die "missing tool: curl (or pass --uboot-deb)"
+    say "downloading Radxa u-boot-rknext $UBOOT_TAG"
+    DEB=$WORK/$UBOOT_DEB
+    curl -fsSL --retry 3 -o "$DEB" "$UBOOT_URL"
+fi
+mkdir -p "$WORK/deb" "$WORK/uboot"
+bsdtar -xf "$DEB" -C "$WORK/deb"
+bsdtar -xf "$WORK/deb"/data.tar.* -C "$WORK/uboot" "./usr/lib/u-boot/$UBOOT_BOARD/"
+UB=$WORK/uboot/usr/lib/u-boot/$UBOOT_BOARD
+echo "$IDB_SHA  $UB/idbloader.img" | sha256sum -c --quiet || die "idbloader.img checksum mismatch"
+echo "$ITB_SHA  $UB/u-boot.itb"    | sha256sum -c --quiet || die "u-boot.itb checksum mismatch"
+
+# ---- kernel ----------------------------------------------------------------
+say "unpacking kernel $KVER"
+mkdir -p "$WORK/k"
+if [ -f "$KTB.sha256" ]; then
+    ( cd "$(dirname "$KTB")" && sha256sum -c --quiet "$(basename "$KTB").sha256" ) || die "kernel tarball checksum FAILED"
+fi
+bsdtar -xf "$KTB" -C "$WORK/k"
+[ -f "$WORK/k/$IMG" ] && [ -f "$WORK/k/$DTB" ] || die "no $IMG / $DTB in $KTB (wrong --ver?)"
+[ -d "$WORK/k/usr/lib/modules/$KVER" ] || die "no usr/lib/modules/$KVER in $KTB"
+
+# ---- root filesystem -------------------------------------------------------
+say "unpacking root filesystem $(basename "$ROOTFS")"
+R=$WORK/root
+mkdir -p "$R"
+# Device nodes cannot be made without real root, and devtmpfs fills /dev anyway.
+bsdtar -xpf "$ROOTFS" -C "$R" --numeric-owner --exclude './dev/*' --exclude 'dev/*'
+# Some images wrap the tree in one top-level directory.
+if [ ! -e "$R/usr" ] && [ "$(ls -A "$R" | wc -l)" = 1 ]; then
+    sub=$R/$(ls -A "$R"); mv "$sub"/* "$sub"/.[!.]* "$R"/ 2>/dev/null || true; rmdir "$sub"
+fi
+[ -L "$R/lib" ] || die "rootfs /lib is not a symlink to usr/lib (not a merged-usr Arch-family root?)"
+[ -x "$R/usr/bin/sh" ] || [ -L "$R/usr/bin/sh" ] || die "rootfs has no /usr/bin/sh -- is $ROOTFS a root filesystem?"
+mkdir -p "$R/dev" "$R/boot"
+
+cp -a "$WORK/k/usr/lib/modules/$KVER" "$R/usr/lib/modules/"
+chown -R 0:0 "$R/usr/lib/modules/$KVER"
+depmod -b "$R" "$KVER"
+
+# A distro kernel package would put its own Image and initramfs on our small
+# /boot; this setup never boots them. Say so rather than silently removing it.
+for k in "$R"/usr/lib/modules/*; do
+    [ "${k##*/}" = "$KVER" ] && continue
+    echo "   note: rootfs also carries kernel ${k##*/} (a distro kernel package); it is not used"
+done
+
+# Disk identifier -> PARTUUIDs <id>-01 (boot) and <id>-02 (root).
+DISKID=$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')
+PBOOT=$DISKID-01; PROOT=$DISKID-02
+
+cat > "$R/etc/fstab" <<EOF
+# Generated by uconsole-make-sd. By PARTUUID: an SD card and an eMMC install
+# can be present at once, and mmc numbering is not stable.
+PARTUUID=$PROOT  /      ext4  defaults,noatime  0 1
+PARTUUID=$PBOOT  /boot  ext4  defaults,noatime  0 2
+EOF
+
+# ---- /boot -----------------------------------------------------------------
+B=$WORK/boot
+mkdir -p "$B/extlinux"
+cp "$WORK/k/$IMG" "$WORK/k/$DTB" "$B/"
+cat > "$B/extlinux/extlinux.conf" <<EOF
+# Generated by uconsole-make-sd
+#
+# U-Boot shows NO boot menu on the uConsole: there is no PROMPT line, and its
+# console is the serial header, not the panel. It boots DEFAULT, every time.
+# To switch kernels, edit DEFAULT and reboot. uconsole-kernel-deploy adds new
+# kernels below as sections of their own and moves DEFAULT for you.
+#
+# maxcpus=6 holds the second Cortex-A76 pair offline through boot; the bigcores
+# service starts it once the OTP and a self-test say it is good (CM5 Lite).
+DEFAULT $LABEL
+TIMEOUT 30
+MENU TITLE ClockworkPi uConsole
+
+LABEL $LABEL
+    MENU LABEL uConsole Linux $KVER
+    LINUX /$IMG
+    FDT /$DTB
+    APPEND root=PARTUUID=$PROOT $APPEND_REST
+EOF
+chown -R 0:0 "$B"
+
+# ---- write -----------------------------------------------------------------
+say "partitioning $TARGET (MBR, disk id 0x$DISKID)"
+sfdisk --quiet --wipe always "$TARGET" <<EOF
+label: dos
+label-id: 0x$DISKID
+start=$BOOT_START, size=$BOOT_SIZE, type=83
+start=$ROOT_START, size=$ROOT_SIZE, type=83
+EOF
+
+say "writing bootloader (idbloader @64, u-boot.itb @16384)"
+dd if="$UB/idbloader.img" of="$TARGET" bs=512 seek=64    conv=notrunc,fsync status=none
+dd if="$UB/u-boot.itb"    of="$TARGET" bs=512 seek=16384 conv=notrunc,fsync status=none
+
+# Filesystems are built straight from the staged trees (-d) at the partitions'
+# offsets in TARGET, so the same code serves a card and an image file, and no
+# mount is needed.
+say "creating /boot (ext4 ucboot)"
+mke2fs -q -F -t ext4 -L ucboot -d "$B" -E offset=$(( BOOT_START * 512 )) "$TARGET" $(( BOOT_SIZE / 2 ))k
+say "creating / (ext4 ucroot, $(( ROOT_SIZE / 2048 )) MiB) -- this takes a while"
+mke2fs -q -F -t ext4 -L ucroot -d "$R" -E offset=$(( ROOT_START * 512 )) "$TARGET" $(( ROOT_SIZE / 2 ))k
+sync
+
+cat <<EOF
+:: done: $TARGET
+   bootloader  Radxa u-boot-rknext $UBOOT_TAG ($UBOOT_BOARD)
+   kernel      $KVER  (extlinux DEFAULT $LABEL)
+   root        PARTUUID=$PROOT, rootfs $(basename "$ROOTFS")
+Next: put the card in the uConsole and power on. The BootROM tries SD before eMMC.
+Then install the system package (packages/uconsole-config) -- see README, Getting started.
+EOF

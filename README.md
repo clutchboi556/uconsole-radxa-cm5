@@ -76,75 +76,55 @@ eMMC is an independent order option on **both** variants — do not assume it is
 ## Getting started
 
 The route from a new uConsole to this setup. The reference device runs **Armtix
-(dinit)** and every step below has been done on it, though spread over months rather
-than in one sitting. **Arch Linux ARM (systemd)** follows the same steps with the
-systemd package, but nobody has done it end to end yet: treat it as a first run, and
-please report what breaks.
+(dinit)**. **Arch Linux ARM (systemd)** takes the same steps with the systemd package,
+but nobody has done it end to end on hardware yet: treat it as a first run, and please
+report what breaks.
 
-You need a uConsole with a Radxa CM5 or CM5 Lite, a microSD card, and an x86_64 Linux
-machine to build the kernel on. **Do not build the kernel on the uConsole** (see
-[Building](#building)).
+You need a uConsole with a Radxa CM5 or CM5 Lite, a microSD card (8 GB or more), and an
+x86_64 Linux machine to build on. **Do not build the kernel on the uConsole** (see
+[Building](#building)). Nothing below touches the uConsole's eMMC: its BootROM tries the
+SD card first, so the card simply takes over while it is inserted.
 
-1. **Boot a stock image from SD.** Flash any image that already boots a uConsole with a
-   Radxa CM5. The reference device started from an ARMtix image. What you keep from it
-   is the vendor U-Boot in the card's first 32 MiB and the extlinux boot partition: this
-   kernel relies on vendor U-Boot (it is what tells a CM5 from a CM5 Lite, see
-   [Board variants](#board-variants)). The BootROM tries SD before eMMC, so nothing on
-   internal storage is touched.
-
-   *Arch Linux ARM:* keep the card's boot partition and replace its root filesystem with
-   Arch Linux ARM's generic aarch64 tarball (`ArchLinuxARM-aarch64-latest.tar.gz`). Do
-   this after step 3, from the build machine, so the new kernel is the one that boots it.
-   Its `linux-aarch64` package is not used by this setup, and its initramfs images fill
-   the small boot partition: remove it, or stop mkinitcpio from writing there.
-
-2. **Build the kernel** as in [Building](#building), then the GPU module against that
+1. **Build the kernel** as in [Building](#building), then the GPU module against that
    tree (`packages/uconsole-gpu-accel`, `make KDIR=...`), and stage both:
-   `installer/uconsole-kernel-stage linux-X.Y.Z out gpu_inject.ko`.
-
-3. **Install the kernel.** Step 2 left you a tarball such as `out/deploy-738.tar.gz`
-   (for 7.3.8). `installer/uconsole-kernel-deploy` copies the new kernel onto the card
-   next to the current one, without overwriting anything.
-
-   There is no boot menu or boot screen on the uConsole. U-Boot reads
-   `/boot/extlinux/extlinux.conf` and boots whichever kernel its `DEFAULT` line names,
-   every time. The script adds a section for the new kernel to that file (labelled
-   `uconsole738` for 7.3.8) and points `DEFAULT` at it. The old kernel's section stays in
-   the file, so going back is just changing `DEFAULT` back.
-
-   Do it one of two ways.
-
-   **On the uConsole** (it is booted from the card): copy the tarball and its `.sha256`
-   over, then
 
    ```sh
-   sudo installer/uconsole-kernel-deploy 7.3.8 deploy-738.tar.gz
+   installer/uconsole-kernel-stage linux-7.3.8 out uconsole-gpu-accel/gpu_inject.ko
    ```
 
-   **From the build machine**, with the card in a reader: mount its root partition, then
-   its boot partition inside that, and point `--root` at it. Find the partitions with
-   `lsblk -f` (the boot partition is the small one, with `extlinux/` on it); `sdX1` and
-   `sdX2` below are only examples:
+   That gives you `out/deploy-738.tar.gz`: the kernel, its device tree and its modules.
+
+2. **Make the SD card** with `installer/uconsole-make-sd`, on the build machine. It
+   erases the card and writes everything the uConsole needs to boot:
+   - Radxa's bootloader (U-Boot), downloaded from Radxa's GitHub release and checked
+     against a pinned sha256. It is the same build that ships on AK-Rex's ClockworkRadxa
+     Debian image, so there is no need to download that image.
+   - a `/boot` partition with the kernel and `extlinux/extlinux.conf`
+   - a root partition unpacked from the root filesystem tarball you choose: Arch Linux
+     ARM's `ArchLinuxARM-aarch64-latest.tar.gz` (from archlinuxarm.org), or an Armtix
+     dinit tarball
 
    ```sh
-   sudo mount /dev/sdX2 /mnt              # the card's root partition
-   sudo mount /dev/sdX1 /mnt/boot         # the card's boot partition
-   sudo installer/uconsole-kernel-deploy --root /mnt 7.3.8 out/deploy-738.tar.gz
-   sudo umount /mnt/boot /mnt
+   lsblk                                   # find the card, e.g. /dev/sdX
+   sudo installer/uconsole-make-sd --ver 7.3.8 --kernel out/deploy-738.tar.gz \
+        --rootfs ArchLinuxARM-aarch64-latest.tar.gz /dev/sdX
    ```
 
-   Either way the new kernel gets the same kernel command line (the `APPEND` line) as
-   the current one.
+   It asks before erasing. To make an image file instead (to flash later with `dd` or a
+   flashing tool), give a file name and `--size 8G` in place of `/dev/sdX`.
 
-   **CM5 Lite only:** open `/boot/extlinux/extlinux.conf`, find the new section
-   (`LABEL uconsole738`), and make sure its `APPEND` line ends with `maxcpus=6`. Without
-   it the second pair of big cores starts with no safety check (see
-   [The second A76 pair](#the-second-a76-pair-on-a-cm5-lite)).
+   > **New (2026-12-06).** Tested by building Arch Linux ARM and Armtix images and
+   > checking them (bootloader bytes, filesystems, ownership, `extlinux.conf`, and a
+   > later `uconsole-kernel-deploy` onto the result). A card made by it has **not been
+   > booted on hardware yet**. The layout is the one the reference device boots from.
 
-   Boot the uConsole and check: `uname -r` should print `7.3.8-ARCH-uc`.
+3. **Boot it.** Put the card in the uConsole and power on; `uname -r` should print
+   `7.3.8-ARCH-uc`. Log in with the root filesystem's default account (Arch Linux ARM:
+   `alarm`/`alarm`, root password `root`; change both).
 
-   **If it does not boot:** put the card in the build machine, open `extlinux.conf` on
-   its boot partition, and change the `DEFAULT` line back to the old kernel's label.
+   *Arch Linux ARM:* its own kernel package, `linux-aarch64`, is in the tarball but is
+   never booted. Remove it (`pacman -R linux-aarch64`), or its upgrades will try to put
+   another kernel and initramfs on the small `/boot` partition.
 
 4. **Install the system package** (`packages/uconsole-config`): build it with `makepkg`
    (it packages on x86_64 too) and install **one** of the two packages it builds:
@@ -154,9 +134,23 @@ machine to build the kernel on. **Do not build the kernel on the uConsole** (see
 
 5. **CM5 Lite: restore the GPU.** Install `gpu-accel-guard` and the service for your init
    system, as in [`packages/uconsole-gpu-accel`](packages/uconsole-gpu-accel/README.md).
-   The module itself came with the kernel in step 3. Mesa's panfrost driver does the rest.
+   The module itself came with the kernel. Mesa's panfrost driver does the rest.
 
-6. **Optional: move off the SD.** `installer/uconsole-install` copies the running system
+6. **Later kernels** go on with `installer/uconsole-kernel-deploy`, on the uConsole:
+   build and stage the new version as in step 1, copy the tarball over, then
+
+   ```sh
+   sudo installer/uconsole-kernel-deploy 7.3.9 deploy-739.tar.gz
+   ```
+
+   There is no boot menu or boot screen on the uConsole. U-Boot reads
+   `/boot/extlinux/extlinux.conf` and boots whichever kernel its `DEFAULT` line names,
+   every time. The script copies the new kernel next to the old one, adds a section for
+   it to that file (labelled `uconsole739`), and points `DEFAULT` at it. The old
+   kernel's section stays, so going back is just changing `DEFAULT` back. If a new kernel
+   does not boot, put the card in another machine and edit `DEFAULT` there.
+
+7. **Optional: move off the SD.** `installer/uconsole-install` copies the running system
    to eMMC, or to eMMC boot + NVMe root (see [Installer](#installer)). It needs onboard
    eMMC, and the SD card stays a rescue disk.
 
@@ -188,6 +182,8 @@ packages/uconsole-config/
   sudoers/ polkit/    NOPASSWD helpers, NetworkManager control for wheel
   networkmanager/ keyd/ xorg/ boot/
 installer/
+  uconsole-make-sd    builds a bootable SD card (or image) from a rootfs + staged kernel
+  uconsole-kernel-stage / uconsole-kernel-deploy   package a built kernel, install it
   uconsole-install    whiptail TUI: SD -> eMMC, or eMMC-boot + NVMe-root
 ```
 

@@ -1,3 +1,14 @@
+# uconsole-make-sd
+
+Builds a bootable SD card, or an image file, on another Linux machine, for a uConsole
+that has never run this setup: Radxa's bootloader (fetched from Radxa's GitHub release
+`u-boot-rknext 2017.09-35`, sha256-pinned), an ext4 `/boot` with the kernel and
+`extlinux.conf`, and an ext4 root unpacked from an Arch Linux ARM or Armtix tarball.
+Layout: bootloader at sectors 64 and 16384, `/boot` at 32 MiB (512 MiB), root after it,
+MBR, everything by PARTUUID. `uconsole-kernel-deploy` and `uconsole-install` both work
+on the result. Run it as root; for an image file it also runs unprivileged inside
+`unshare --map-auto --map-root-user`. `--help` has the details.
+
 # uconsole-install
 
 A terminal (whiptail) installer that copies the **running, SD-booted** uConsole
