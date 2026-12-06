@@ -88,6 +88,11 @@ packages/linux-uconsole/
 packages/uconsole-gpu-accel/
   gpu_inject.c        runtime DT overlay — Lite only, no-ops on full CM5
   gpu-accel-guard     boot integration with a try-once loop breaker
+tools/
+  armtix-ns           rootless Armtix aarch64 build root (user namespaces + qemu)
+packages/ffmpeg-v4l2request/
+  PKGBUILD            Armtix's ffmpeg + V4L2 Request hwaccels (hardware video decode)
+  v4l2-*.patch        Kwiboo's v4l2-request series, rebased onto the ffmpeg release
 packages/uconsole-config/
   PKGBUILD            pacman package (aarch64) -- the way to install all of it
   dinit.d/ bin/       services + helpers: power, panel, BT, WiFi recovery
@@ -490,6 +495,58 @@ root mounted. Rules for anyone touching deploy tooling:
 3. Dry-run any change with `--root` on a scratch tree on the build host before it goes
    near the device. The build host has the same merged-`/usr` layout and shows the
    breakage in seconds.
+
+## Hardware video decode: `ffmpeg-v4l2request`
+
+On a mainline kernel the RK3588S video decoders (rkvdec for H.264/HEVC, hantro for
+H.264/VP8/MPEG-2, the AV1 VPU) are stateless V4L2 devices. Stock FFmpeg cannot drive
+them, so Armtix's `ffmpeg` decodes everything on the CPU and Moonlight reports "no
+hardware video decoding". `packages/ffmpeg-v4l2request/` is Arch's ffmpeg recipe,
+configured like the Armtix package it replaces, plus Kwiboo's V4L2 Request series. It
+`provides`/`conflicts` `ffmpeg` and is ABI-compatible, so nothing else is rebuilt.
+Moonlight-qt, mpv and other libavcodec users pick the decoders up through DRM_PRIME with
+no changes of their own.
+
+Measured on 7.2.11 from the built package: H.264 on hantro about 300 fps at 720p, HEVC on
+rkvdec about 1250 fps, no decode errors. Stream HEVC from Moonlight where you can.
+
+### Building it
+
+Do not build on the uConsole (see [Building](#building)). The tested path is an x86_64
+host running an Armtix aarch64 root under qemu-user, with no sudo:
+`tools/armtix-ns` unpacks the official Armtix dinit image and enters it in user, mount
+and pid namespaces. The host needs `qemu-user-static` with the aarch64 binfmt registered
+with the `F` (fix-binary) flag, and subordinate uid/gid ranges for `unshare --map-auto`.
+
+```sh
+tools/armtix-ns setup                        # download, verify, unpack the image
+BASE=$HOME/uconsole-build/armtix-root        # armtix-ns default
+R=$BASE/root
+
+# Inside the root: a build user, and the recipe in its home.
+tools/armtix-ns run sh -c 'pacman -Syu --noconfirm base-devel git &&
+  useradd -m builder && mkdir -p /home/builder/build'
+unshare --map-auto --map-root-user sh -c "
+  cp -r packages/ffmpeg-v4l2request $R/home/builder/build/ &&
+  chown -R \$(stat -c %u:%g $R/home/builder) $R/home/builder/build"
+
+# Michael Niedermayer's key signs the release tags (validpgpkeys in the PKGBUILD).
+tools/armtix-ns run su builder -c 'gpg --recv-keys DD1EC9E8DE085C629B3E1846B18E8928B3948D64'
+
+# Dependencies from the PKGBUILD, then makepkg (about 25 min under qemu on a 24-thread host).
+tools/armtix-ns run sh -c 'cd /home/builder/build/ffmpeg-v4l2request &&
+  pacman -S --noconfirm --needed $(su builder -c "makepkg --printsrcinfo" |
+    sed -nE "s/^\t(make)?depends = //p" | sed -E "s/[<>=].*//" | grep -v "\.so\$" | sort -u) &&
+  su builder -c "makepkg --noconfirm --cleanbuild -f"'
+```
+
+The package lands in `$R/home/builder/build/ffmpeg-v4l2request/`. Copy it to the device
+and `sudo pacman -U` it; pacman asks to replace `ffmpeg`.
+
+**Rebuild whenever Armtix ships a new ffmpeg.** Same `pkgver`: bump `pkgrel` and
+rebuild. New soname (`libavcodec.so.NN`): rebase the `v4l2-*.patch` series onto the new
+tag first. Until this package matches, pacman refuses the world update. The patches
+sit next to the PKGBUILD because makepkg does not look in subfolders.
 
 ## Credit
 

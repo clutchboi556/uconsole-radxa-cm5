@@ -1,0 +1,37 @@
+#!/bin/bash
+# armtix-ns -- run a command as (namespaced) root inside the Armtix aarch64
+# build root, without sudo: user+mount+pid namespaces, qemu via binfmt (F flag).
+#   armtix-ns setup        download + verify + unpack the Armtix dinit image
+#   armtix-ns run CMD...   run CMD in the root as root
+set -euo pipefail
+BASE=${BASE:-$HOME/uconsole-build/armtix-root}
+ROOT=$BASE/root
+IMAGES=https://armtixlinux.org/images
+
+if [[ ${1:-} != __inner ]]; then
+  exec unshare --user --map-auto --map-root-user --mount --pid --fork --kill-child \
+    "$0" __inner "$@"
+fi
+shift
+cmd=${1:?setup|run}; shift
+
+if [[ $cmd == setup ]]; then
+  mkdir -p "$BASE"; cd "$BASE"
+  line=$(curl -fsSL "$IMAGES/sha256sums" | grep -E ' armtix-dinit-[0-9]+\.tar\.xz$' | sort -k2 | tail -1)
+  img=${line##* }; echo "image: $IMAGES/$img"
+  [[ -f $img ]] || curl -fsSL --retry 3 -o "$img" "$IMAGES/$img"
+  sha256sum -c - <<<"$line"
+  rm -rf "$ROOT"; mkdir -p "$ROOT"
+  tar -xpf "$img" -C "$ROOT" --numeric-owner
+  if [[ ! -e $ROOT/usr ]] && [[ $(ls "$ROOT" | wc -l) == 1 ]]; then
+    sub=$ROOT/$(ls "$ROOT"); mv "$sub"/* "$sub"/.[!.]* "$ROOT"/ 2>/dev/null || true; rmdir "$sub"
+  fi
+  exit 0
+fi
+
+mount --bind "$ROOT" "$ROOT"
+mount --rbind /dev "$ROOT/dev"
+mount -t proc proc "$ROOT/proc"
+mount -t tmpfs tmpfs "$ROOT/tmp"
+cp -L /etc/resolv.conf "$ROOT/etc/resolv.conf"
+exec chroot "$ROOT" /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/bin/site_perl:/usr/bin/vendor_perl:/usr/bin/core_perl HOME=/root LANG=C.UTF-8 TERM=dumb "$@"
