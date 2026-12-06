@@ -103,9 +103,16 @@ machine to build the kernel on. **Do not build the kernel on the uConsole** (see
    `installer/uconsole-kernel-stage linux-X.Y.Z out gpu_inject.ko`.
 
 3. **Install the kernel.** Step 2 left you a tarball such as `out/deploy-738.tar.gz`
-   (for 7.3.8). `installer/uconsole-kernel-deploy` adds it to the card as a *new* boot
-   entry: your current kernel and its entry stay exactly as they are, so you can always
-   go back. Do it one of two ways.
+   (for 7.3.8). `installer/uconsole-kernel-deploy` copies the new kernel onto the card
+   next to the current one, without overwriting anything.
+
+   There is no boot menu or boot screen on the uConsole. U-Boot reads
+   `/boot/extlinux/extlinux.conf` and boots whichever kernel its `DEFAULT` line names,
+   every time. The script adds a section for the new kernel to that file (labelled
+   `uconsole738` for 7.3.8) and points `DEFAULT` at it. The old kernel's section stays in
+   the file, so going back is just changing `DEFAULT` back.
+
+   Do it one of two ways.
 
    **On the uConsole** (it is booted from the card): copy the tarball and its `.sha256`
    over, then
@@ -126,19 +133,18 @@ machine to build the kernel on. **Do not build the kernel on the uConsole** (see
    sudo umount /mnt/boot /mnt
    ```
 
-   Either way the new entry boots the new kernel with the same kernel command line as
-   the current one, and becomes the default.
+   Either way the new kernel gets the same kernel command line (the `APPEND` line) as
+   the current one.
 
-   **CM5 Lite only:** open `/boot/extlinux/extlinux.conf`, find the new entry
+   **CM5 Lite only:** open `/boot/extlinux/extlinux.conf`, find the new section
    (`LABEL uconsole738`), and make sure its `APPEND` line ends with `maxcpus=6`. Without
    it the second pair of big cores starts with no safety check (see
    [The second A76 pair](#the-second-a76-pair-on-a-cm5-lite)).
 
    Boot the uConsole and check: `uname -r` should print `7.3.8-ARCH-uc`.
 
-   **If it does not boot:** there is no boot menu on this hardware. Put the card in the
-   build machine, open `extlinux.conf` on its boot partition, and change the `DEFAULT`
-   line back to the old entry's label.
+   **If it does not boot:** put the card in the build machine, open `extlinux.conf` on
+   its boot partition, and change the `DEFAULT` line back to the old kernel's label.
 
 4. **Install the system package** (`packages/uconsole-config`): build it with `makepkg`
    (it packages on x86_64 too) and install **one** of the two packages it builds:
@@ -507,7 +513,7 @@ workstation in about 11 min, and 7.3.7 ran on hardware from 2026-12-02 until 7.3
 > `/dev/zram0` swapping with `zstd`, WiFi on 5300 MHz, Bluetooth powered with 0009 active
 > (`mediatek: ACL TX endpoint 0x01 -> 0x02`), battery charging, NVMe root.
 
-Build to a **second** boot entry and keep the known-good kernel's `Image`, DTB and
+Install to a **second** `extlinux.conf` section and keep the known-good kernel's `Image`, DTB and
 `/lib/modules` tree untouched. **Switch by editing `DEFAULT` in `extlinux.conf`, not
 by picking at a boot menu — there is no menu.** See the comment at the top of
 `packages/uconsole-config/boot/extlinux.conf.in` for why. To roll back, put `DEFAULT`
@@ -548,7 +554,7 @@ symlink and creates a real directory**. On 2026-09-27 a hand-written
 only the fresh modules, and the dynamic loader every binary is linked against,
 `/lib/ld-linux-aarch64.so.1`, was gone. Every new process failed with
 `cannot execute: required file not found`: no `sudo`, no `ssh`, no `yay`, no workspace
-switching, and a reboot would have panicked on every boot entry because `init` could
+switching, and a reboot would have panicked on every kernel in `extlinux.conf` because `init` could
 not start anything either. Processes already running kept running, which is the only
 reason it was recoverable.
 
