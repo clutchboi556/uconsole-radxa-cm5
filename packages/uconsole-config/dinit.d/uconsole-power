@@ -1,2 +1,9 @@
-type            = scripted
-command         = /usr/bin/uconsole-power-profile.sh
+# Applies the CPU power profile at boot, then follows power-profile changes
+# from the Omarchy power panel (see /usr/bin/uconsole-power-follow).
+# Charger plug/unplug is handled by udev (99-uconsole-power.rules).
+type            = process
+command         = /usr/bin/uconsole-power-follow
+depends-on      = dbus
+restart         = true
+smooth-recovery = true
+logfile         = /var/log/dinit/uconsole-power.log

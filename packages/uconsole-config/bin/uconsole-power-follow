@@ -1,0 +1,27 @@
+#!/bin/sh
+# Re-apply uconsole-power-profile.sh whenever the power profile changes.
+#
+# power-profiles-daemon runs its "placeholder" driver on this SoC: switching
+# profile in the Omarchy power panel (or `powerprofilesctl set`) only changes a
+# D-Bus property and touches no hardware. This watches that property, and the
+# daemon (re)starting, and runs the profile script, which does the real work.
+# Plug/unplug is still handled by the udev rule; both paths run the same script.
+
+PROFILE_SCRIPT=/usr/bin/uconsole-power-profile.sh
+
+"$PROFILE_SCRIPT"
+
+# dbus-monitor exits if the bus goes away; dinit restarts the service.
+dbus-monitor --system \
+    "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='/net/hadess/PowerProfiles'" \
+    "type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='net.hadess.PowerProfiles'" |
+while read -r line; do
+    case $line in
+        *ActiveProfile*|*NameOwnerChanged*)
+            # The daemon's name appears before its properties are readable.
+            case $line in *NameOwnerChanged*) sleep 1 ;; esac
+            "$PROFILE_SCRIPT"
+            echo "$(date '+%F %T') applied: $(cat /sys/devices/system/cpu/cpufreq/policy*/scaling_max_freq | tr '\n' ' ')"
+            ;;
+    esac
+done

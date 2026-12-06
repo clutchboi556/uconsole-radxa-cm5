@@ -20,3 +20,7 @@ modules.order
 *.img
 *.img.xz
 *.pkg.tar.zst
+*.pkg.tar.xz
+# makepkg work dirs beside a PKGBUILD
+/packages/*/pkg/
+/packages/*/src/

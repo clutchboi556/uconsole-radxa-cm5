@@ -46,7 +46,7 @@ the same thirteen. `gpu-accel` is also enabled there, but its guard ships with
 | Service | Purpose |
 |---|---|
 | `watchdog-pet` | Pets the RK3588 hardware watchdog. A hang auto-resets the SoC in ~45 s instead of needing a battery pull |
-| `uconsole-power` | AC/battery power profile — governor, thermal, backlight policy |
+| `uconsole-power` | Applies the CPU power profile at boot and follows power-profile changes (`uconsole-power-follow`) |
 | `bluetooth-mt7961` | Loads `btmtk`/`btusb` **after** boot settles (see below) |
 | `bluetoothd` | BlueZ, depends on the above |
 | `gpu-accel` | Runs the `uconsole-gpu-accel` guard — restores the GPU on a CM5 Lite |
@@ -86,7 +86,8 @@ this failing means no package management.
 | `set-backlight` | Sets panel brightness. Invoked via NOPASSWD sudo |
 | `backlight-idle.sh` | Backlight-off idle saver. **Touches brightness only, never DPMS** |
 | `panel-autorecover` | Detects and recovers a wedged DSI panel |
-| `uconsole-power-profile.sh` | AC/battery profile switching |
+| `uconsole-power-profile.sh` | CPU caps from the selected power profile (Power saver caps all cores at 1.4 GHz on any supply) plus AC/battery switching |
+| `uconsole-power-follow` | Re-runs the profile script when power-profiles-daemon’s profile changes |
 | `uconsole-cpu-tune.sh` | teo idle governor, uclamp-capped background cgroup |
 | `uconsole-powermeter.sh` | Measures real power draw per tuning lever |
 | `bgclamp` | Moves a PID into the uclamp-capped background cgroup |
