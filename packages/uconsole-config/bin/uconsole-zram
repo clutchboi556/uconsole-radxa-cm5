@@ -1,7 +1,16 @@
 #!/bin/sh
 DEV=/dev/zram0
+# Steps aside when the OS has its own zram manager. omarchy-artix's
+# omarchy-zram service sizes zram from omarchy's config (on 16 GiB: all of RAM,
+# zstd, with swappiness tuned to match); two zram swaps would split the budget,
+# and whichever started first would win.
+ZRAM_OWNER=${UCONSOLE_ZRAM_OWNER-/usr/bin/omarchy-artix-zram}
 case "$1" in
 start)
+	if [ -n "$ZRAM_OWNER" ] && [ -x "$ZRAM_OWNER" ]; then
+		echo "uconsole-zram: $ZRAM_OWNER manages zram here; not starting"
+		exit 0
+	fi
 	modprobe zram 2>/dev/null || true
 	[ -b "$DEV" ] || exit 0
 	echo zstd > /sys/block/zram0/comp_algorithm 2>/dev/null || true

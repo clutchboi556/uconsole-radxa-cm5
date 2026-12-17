@@ -16,7 +16,7 @@
 pkgbase=uconsole-config
 pkgname=(uconsole-config uconsole-config-systemd)
 pkgver=2026.09.30
-pkgrel=11
+pkgrel=12
 arch=('aarch64')
 url="https://github.com/clutchboi556/uconsole-radxa-cm5"
 license=('GPL-2.0-only')

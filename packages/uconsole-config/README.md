@@ -77,7 +77,7 @@ the same thirteen. `gpu-accel` is also enabled there, but its guard ships with
 | `kbd-backlight-follow` | Mirrors display power onto the keyboard backlight over raw HID |
 | `keyd` | Key remapping — provides the Moonlight chords (hold A + letter) |
 | `eth-restore` | Restores the wired-ethernet on/off state across reboots |
-| `zram-swap` | zstd zram swap, half of RAM |
+| `zram-swap` | zstd zram swap, half of RAM. Does nothing when omarchy-artix is installed: its `omarchy-zram` service owns zram there |
 | `network-online` | `nm-online -q -t 45` barrier for services needing the network |
 | `clock-step` | Steps the clock at boot — **this board has no RTC** |
 | `panel-autorecover` | Recovers the CWU50 DSI panel if it wedges on a cold power-on |
