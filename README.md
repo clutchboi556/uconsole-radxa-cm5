@@ -14,7 +14,7 @@ repo alone.
 
 | | |
 |---|---|
-| Kernel base | 7.3.9 (`CONFIG_LOCALVERSION="-ARCH-uc"` → `7.3.9-ARCH-uc`) |
+| Kernel base | 7.3.10 (`CONFIG_LOCALVERSION="-ARCH-uc"` → `7.3.10-ARCH-uc`) |
 | Userland | Kernel: any aarch64 distro, init-agnostic. System package: **Armtix (dinit)**, daily-driven; **Arch Linux ARM (systemd)**, new and untested |
 | Working | display, WiFi, Bluetooth, battery + charge LED, ethernet, NVMe, GPU, reboot, poweroff |
 
@@ -89,10 +89,10 @@ SD card first, so the card simply takes over while it is inserted.
    tree (`packages/uconsole-gpu-accel`, `make KDIR=...`), and stage both:
 
    ```sh
-   installer/uconsole-kernel-stage linux-7.3.9 out uconsole-gpu-accel/gpu_inject.ko
+   installer/uconsole-kernel-stage linux-7.3.10 out uconsole-gpu-accel/gpu_inject.ko
    ```
 
-   That gives you `out/deploy-739.tar.gz`: the kernel, its device tree and its modules.
+   That gives you `out/deploy-7310.tar.gz`: the kernel, its device tree and its modules.
 
 2. **Make the SD card** with `installer/uconsole-make-sd`, on the build machine. It
    erases the card and writes everything the uConsole needs to boot:
@@ -113,7 +113,7 @@ SD card first, so the card simply takes over while it is inserted.
 
    ```sh
    lsblk                                   # find the card, e.g. /dev/sdX
-   sudo installer/uconsole-make-sd --ver 7.3.9 --kernel out/deploy-739.tar.gz \
+   sudo installer/uconsole-make-sd --ver 7.3.10 --kernel out/deploy-7310.tar.gz \
         --rootfs ArchLinuxARM-aarch64-latest.tar.gz \
         --install packages/uconsole-config/uconsole-config-systemd-*.pkg.tar.* \
         --country US /dev/sdX
@@ -128,7 +128,7 @@ SD card first, so the card simply takes over while it is inserted.
    > booted on hardware yet**. The layout is the one the reference device boots from.
 
 3. **Boot it.** Put the card in the uConsole and power on; `uname -r` should print
-   `7.3.9-ARCH-uc`. Log in with the root filesystem's default account (Arch Linux ARM:
+   `7.3.10-ARCH-uc`. Log in with the root filesystem's default account (Arch Linux ARM:
    `alarm`/`alarm`, root password `root`; change both).
 
    With `--install`, connect to WiFi with `nmtui` and skip to step 6.
@@ -153,13 +153,13 @@ SD card first, so the card simply takes over while it is inserted.
    build and stage the new version as in step 1, copy the tarball over, then
 
    ```sh
-   sudo installer/uconsole-kernel-deploy 7.3.9 deploy-739.tar.gz
+   sudo installer/uconsole-kernel-deploy 7.3.10 deploy-7310.tar.gz
    ```
 
    There is no boot menu or boot screen on the uConsole. U-Boot reads
    `/boot/extlinux/extlinux.conf` and boots whichever kernel its `DEFAULT` line names,
    every time. The script copies the new kernel next to the old one, adds a section for
-   it to that file (labelled `uconsole739`), and points `DEFAULT` at it. The old
+   it to that file (labelled `uconsole7310`), and points `DEFAULT` at it. The old
    kernel's section stays, so going back is just changing `DEFAULT` back. If a new kernel
    does not boot, put the card in another machine and edit `DEFAULT` there.
 
@@ -249,8 +249,8 @@ Note that **no GPU driver is patched**. `panthor` is unmodified upstream; see
 Cross-compiling on an x86_64 host is the tested path.
 
 ```sh
-curl -O https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.9.tar.xz
-tar -xf linux-7.3.9.tar.xz && cd linux-7.3.9
+curl -O https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.10.tar.xz
+tar -xf linux-7.3.10.tar.xz && cd linux-7.3.10
 git apply ../packages/linux-uconsole/patches/*.patch
 cp ../packages/linux-uconsole/config .config
 export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
@@ -533,6 +533,18 @@ Cross-built on the workstation in 11 min.
 > `Mali-G610 MC4 (Panfrost)` via `eglinfo` with `gpu_inject` and `nvmem_rockchip_otp` loaded,
 > `/dev/zram0` swapping with `zstd`, WiFi on 5300 MHz, Bluetooth powered with 0009 active
 > (`mediatek: ACL TX endpoint 0x01 -> 0x02`), battery charging, NVMe root.
+
+### 7.3.9 → 7.3.10: no patch changes
+
+All ten patches apply to 7.3.10 with no fuzz, and the DTB is byte-identical to 7.3.9.
+`olddefconfig` changes only the version line. 3609 modules. Cross-built on the
+workstation in 11 min.
+
+> **Booted and verified on hardware 2026-12-23.** `7.3.10-ARCH-uc` on a CM5 Lite: `nproc` 8
+> with `cpu6`/`cpu7` at capacity 1024, `Mali-G610 MC4 (Panfrost)` via `eglinfo` with
+> `gpu_inject` and `nvmem_rockchip_otp` loaded, `/dev/zram0` swapping with `zstd`, WiFi on
+> 5200 MHz, Bluetooth powered with 0009 active (`mediatek: ACL TX endpoint 0x01 -> 0x02`),
+> battery charging, NVMe root.
 
 Install to a **second** `extlinux.conf` section and keep the known-good kernel's `Image`, DTB and
 `/lib/modules` tree untouched. **Switch by editing `DEFAULT` in `extlinux.conf`, not
