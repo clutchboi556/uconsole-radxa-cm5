@@ -9,7 +9,7 @@
 #
 # TARGET   a whole block device (/dev/sdX, /dev/mmcblkN) -- EVERYTHING ON IT IS ERASED --
 #          or an image file to create (needs --size, e.g. 8G), to flash later with dd.
-# --ver    kernel version of the deploy tarball, e.g. 7.3.10
+# --ver    kernel version of the deploy tarball, e.g. 7.4.0
 # --kernel deploy-TAG.tar.gz from uconsole-kernel-stage (Image, DTB, modules)
 # --rootfs a root filesystem tarball, e.g. Arch Linux ARM's
 #          ArchLinuxARM-aarch64-latest.tar.gz, or an Armtix dinit tarball

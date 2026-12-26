@@ -58,17 +58,22 @@ ACL path for a dead HCI event path.
 
 Not-yet-upstream: mainline as of 2026-07 still binds 0x01 on every 5-endpoint
 MT7921AU USB part.
+
+7.4 port: btusb_probe() gained H:4 Bulk Serialization Mode, which switches the
+interface to alternate setting 1 (one bulk pair, no interrupt endpoint).  The
+re-selection now runs after that decision and only in legacy mode.  The MT7961
+has no alternate setting 1 on interface 0, so it always takes the legacy path.
 ---
- drivers/bluetooth/btusb_main.c | 46 ++++++++++++++++++++++++++++++++++++++++
- 1 file changed, 46 insertions(+)
+ drivers/bluetooth/btusb_main.c | 48 ++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 48 insertions(+)
 
 diff --git a/drivers/bluetooth/btusb_main.c b/drivers/bluetooth/btusb_main.c
-index 830fefb..e009636 100644
+index 95398e2ca..0aff07d36 100644
 --- a/drivers/bluetooth/btusb_main.c
 +++ b/drivers/bluetooth/btusb_main.c
-@@ -4063,6 +4063,49 @@ static struct hci_drv btusb_hci_drv = {
- 	.specific_handlers	= btusb_hci_drv_specific_handlers,
- };
+@@ -4382,6 +4382,49 @@ static int btusb_send_vendor_frame_qcom(struct hci_dev *hdev, struct sk_buff *sk
+  * ============================================================================
+  */
  
 +/* MediaTek MT7961/MT7921AU USB combo parts expose TWO bulk-OUT endpoints on
 + * the primary HCI interface, at addresses 0x01 and 0x02, in that descriptor
@@ -116,11 +121,13 @@ index 830fefb..e009636 100644
  static int btusb_probe(struct usb_interface *intf,
  		       const struct usb_device_id *id)
  {
-@@ -4112,6 +4155,9 @@ static int btusb_probe(struct usb_interf
- 	if (err)
+@@ -4462,6 +4505,11 @@ static int btusb_probe(struct usb_interface *intf,
  		goto err_free_data;
+ 	}
  
-+	if (id->driver_info & BTUSB_MEDIATEK)
++	/* H:4 mode uses alternate setting 1, which has a single bulk pair. */
++	if ((id->driver_info & BTUSB_MEDIATEK) &&
++	    data->proto == BTUSB_PROTO_LEGACY)
 +		btusb_mtk_fixup_bulk_tx_ep(intf, data);
 +
  	if (id->driver_info & BTUSB_AMP) {

@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: clutchboi556 <116775587+clutchboi556@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 21:40:00 -0600
+Subject: [PATCH 11/11] axp20x: restore the missing-DT-node check in the gpio
+ and usb-power cell drivers
+
+The axp20x MFD core registers every cell of the PMIC, including cells whose
+of_compatible matches no child node in the board's device tree.  It only warns
+("axp20x-gpio: Failed to locate of_node") and leaves dev.of_node NULL.
+
+Up to 7.3 the cell drivers began with
+
+	if (!of_device_is_available(pdev->dev.of_node))
+		return -ENODEV;
+
+which is false for a NULL node, so such a cell quietly failed to bind.  7.4
+removed that check from pinctrl-axp209, axp20x_usb_power, axp20x_ac_power and
+axp20x_battery.  of_device_get_match_data() then returns NULL and the probe
+dereferences it.
+
+The uConsole DTS describes the AXP221's regulators, battery and AC supply but
+has no gpio or usb-power-supply node.  PINCTRL_AXP209 is built in, so 7.4.0
+died 0.37 s into boot, before any console the board has:
+
+	Unable to handle kernel NULL pointer dereference at virtual address 0000000000000008
+	pc : axp20x_pctl_probe+0xc0/0x3a0
+	Kernel panic - not syncing: Attempted to kill init!
+
+axp20x_usb_power is a module here and would have oopsed the same way when it
+loaded.  Put the check back in those two drivers.  The battery and AC drivers
+have their nodes in this DTS and are left as upstream has them.
+---
+diff --git a/drivers/pinctrl/pinctrl-axp209.c b/drivers/pinctrl/pinctrl-axp209.c
+--- a/drivers/pinctrl/pinctrl-axp209.c
++++ b/drivers/pinctrl/pinctrl-axp209.c
+@@ -442,6 +442,15 @@
+ 	struct pinctrl_desc *pctrl_desc;
+ 	int ret;
+ 
++	/*
++	 * The MFD core registers this cell even when the board's device tree has
++	 * no node for it.  7.4 dropped the of_device_is_available() check that
++	 * used to turn that into -ENODEV, and of_device_get_match_data() below
++	 * then returns NULL and is dereferenced.
++	 */
++	if (!of_device_is_available(pdev->dev.of_node))
++		return -ENODEV;
++
+ 	if (!axp20x) {
+ 		dev_err(&pdev->dev, "Parent drvdata not set\n");
+ 		return -EINVAL;
+diff --git a/drivers/power/supply/axp20x_usb_power.c b/drivers/power/supply/axp20x_usb_power.c
+--- a/drivers/power/supply/axp20x_usb_power.c
++++ b/drivers/power/supply/axp20x_usb_power.c
+@@ -925,6 +925,15 @@
+ 	const struct axp_data *axp_data;
+ 	int i, irq, ret;
+ 
++	/*
++	 * The MFD core registers this cell even when the board's device tree has
++	 * no node for it.  7.4 dropped the of_device_is_available() check that
++	 * used to turn that into -ENODEV, and of_device_get_match_data() below
++	 * then returns NULL and is dereferenced.
++	 */
++	if (!of_device_is_available(dev->of_node))
++		return -ENODEV;
++
+ 	if (!axp20x)
+ 		return dev_err_probe(dev, -EINVAL, "Parent drvdata not set\n");
+ 
+-- 
+2.55.0
+

@@ -14,7 +14,7 @@ repo alone.
 
 | | |
 |---|---|
-| Kernel base | 7.3.10 (`CONFIG_LOCALVERSION="-ARCH-uc"` → `7.3.10-ARCH-uc`) |
+| Kernel base | 7.4 (`CONFIG_LOCALVERSION="-ARCH-uc"` → `7.4.0-ARCH-uc`) |
 | Userland | Kernel: any aarch64 distro, init-agnostic. System package: **Armtix (dinit)**, daily-driven; **Arch Linux ARM (systemd)**, new and untested |
 | Working | display, WiFi, Bluetooth, battery + charge LED, ethernet, NVMe, GPU, reboot, poweroff |
 
@@ -89,10 +89,10 @@ SD card first, so the card simply takes over while it is inserted.
    tree (`packages/uconsole-gpu-accel`, `make KDIR=...`), and stage both:
 
    ```sh
-   installer/uconsole-kernel-stage linux-7.3.10 out uconsole-gpu-accel/gpu_inject.ko
+   installer/uconsole-kernel-stage linux-7.4 out uconsole-gpu-accel/gpu_inject.ko
    ```
 
-   That gives you `out/deploy-7310.tar.gz`: the kernel, its device tree and its modules.
+   That gives you `out/deploy-740.tar.gz`: the kernel, its device tree and its modules.
 
 2. **Make the SD card** with `installer/uconsole-make-sd`, on the build machine. It
    erases the card and writes everything the uConsole needs to boot:
@@ -113,7 +113,7 @@ SD card first, so the card simply takes over while it is inserted.
 
    ```sh
    lsblk                                   # find the card, e.g. /dev/sdX
-   sudo installer/uconsole-make-sd --ver 7.3.10 --kernel out/deploy-7310.tar.gz \
+   sudo installer/uconsole-make-sd --ver 7.4.0 --kernel out/deploy-740.tar.gz \
         --rootfs ArchLinuxARM-aarch64-latest.tar.gz \
         --install packages/uconsole-config/uconsole-config-systemd-*.pkg.tar.* \
         --country US /dev/sdX
@@ -128,7 +128,7 @@ SD card first, so the card simply takes over while it is inserted.
    > booted on hardware yet**. The layout is the one the reference device boots from.
 
 3. **Boot it.** Put the card in the uConsole and power on; `uname -r` should print
-   `7.3.10-ARCH-uc`. Log in with the root filesystem's default account (Arch Linux ARM:
+   `7.4.0-ARCH-uc`. Log in with the root filesystem's default account (Arch Linux ARM:
    `alarm`/`alarm`, root password `root`; change both).
 
    With `--install`, connect to WiFi with `nmtui` and skip to step 6.
@@ -153,13 +153,13 @@ SD card first, so the card simply takes over while it is inserted.
    build and stage the new version as in step 1, copy the tarball over, then
 
    ```sh
-   sudo installer/uconsole-kernel-deploy 7.3.10 deploy-7310.tar.gz
+   sudo installer/uconsole-kernel-deploy 7.4.0 deploy-740.tar.gz
    ```
 
    There is no boot menu or boot screen on the uConsole. U-Boot reads
    `/boot/extlinux/extlinux.conf` and boots whichever kernel its `DEFAULT` line names,
    every time. The script copies the new kernel next to the old one, adds a section for
-   it to that file (labelled `uconsole7310`), and points `DEFAULT` at it. The old
+   it to that file (labelled `uconsole740`), and points `DEFAULT` at it. The old
    kernel's section stays, so going back is just changing `DEFAULT` back. If a new kernel
    does not boot, put the card in another machine and edit `DEFAULT` there.
 
@@ -227,6 +227,7 @@ kills the SoC before the AXP221 handler can cut the rails.
 |---|---|
 | 0007 | `axp20x_battery` — AXP221 charge path and CHGLED, so charging works and the charge light lights |
 | 0009 | `btusb` — bind the correct ACL bulk-OUT endpoint on the MT7961, without which Bluetooth transmits no data at all |
+| 0011 | `pinctrl-axp209`, `axp20x_usb_power` — put back the "no device tree node" check 7.4 removed; without it the kernel panics 0.37 s into boot |
 
 | Patch | What |
 |---|---|
@@ -249,8 +250,8 @@ Note that **no GPU driver is patched**. `panthor` is unmodified upstream; see
 Cross-compiling on an x86_64 host is the tested path.
 
 ```sh
-curl -O https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.10.tar.xz
-tar -xf linux-7.3.10.tar.xz && cd linux-7.3.10
+curl -O https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.4.tar.xz
+tar -xf linux-7.4.tar.xz && cd linux-7.4
 git apply ../packages/linux-uconsole/patches/*.patch
 cp ../packages/linux-uconsole/config .config
 export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
@@ -545,6 +546,56 @@ workstation in 11 min.
 > `gpu_inject` and `nvmem_rockchip_otp` loaded, `/dev/zram0` swapping with `zstd`, WiFi on
 > 5200 MHz, Bluetooth powered with 0009 active (`mediatek: ACL TX endpoint 0x01 -> 0x02`),
 > battery charging, NVMe root.
+
+### 7.3.10 → 7.4: 0009 ported, 0011 added for a boot panic
+
+**0009.** 7.4 teaches `btusb_probe()` H:4 Bulk Serialization Mode, which can switch the
+interface to alternate setting 1 before the endpoints are looked up, and adds a Qualcomm
+section above it. 0009 lost its context; its helper is unchanged, but the re-selection now
+runs after the mode decision and only in legacy mode. The MT7961 has no alternate setting 1
+on interface 0, so it always takes the legacy path.
+
+**0011.** The first 7.4.0 build did not boot: black screen, root never mounted, from NVMe
+and from SD alike. The axp20x MFD core registers every cell of the PMIC, including cells
+with no matching node in the device tree, and this DTS has no AXP221 `gpio` or
+`usb-power-supply` node. Up to 7.3 those cell drivers began with
+`if (!of_device_is_available(pdev->dev.of_node)) return -ENODEV;`. 7.4 removed that line
+from `pinctrl-axp209`, `axp20x_usb_power`, `axp20x_ac_power` and `axp20x_battery`, so
+`of_device_get_match_data()` returns NULL and is dereferenced. `PINCTRL_AXP209` is built
+in, which makes it a panic in `axp20x_pctl_probe` at 0.37 s, long before the panel driver
+loads. 0011 restores the check in the gpio and usb-power drivers; the battery and AC
+drivers have their nodes here and stay as upstream has them.
+
+The other nine patches apply with no fuzz. **This series no longer applies to 7.3.x.**
+
+The DTB gains three disabled CAN controllers and their pinctrl groups. That renumbers
+phandles from 204 up; `gpu_inject` hard-codes `0x0a` and `0x21`-`0x24`, which do not move.
+Recheck this whenever the DTB changes. 3624 modules. The release string is `7.4.0-ARCH-uc`,
+so the deploy version is `7.4.0`, not `7.4`.
+
+7.4 removes the C binder driver. Its replacement, `CONFIG_ANDROID_BINDER_IPC_RUST`, needs
+`CONFIG_RUST` (`bindgen` and `rust-src` on the build host) and is not enabled in this config,
+so **Waydroid does not work on this kernel**.
+
+`btusb 1-1.4.2:1.2: failed to enumerate endpoints` in dmesg is new in 7.4 and harmless: it
+is the MT7961's interrupt-only interface, which btusb has always declined, now with a message.
+
+> **Booted and verified on hardware 2026-12-25.** `7.4.0-ARCH-uc` on a CM5 Lite, cold boot
+> from eMMC with NVMe root: `nproc` 8 with `cpu6`/`cpu7` at capacity 1024 and 2.4 GHz,
+> `Mali-G610 MC4 (Panfrost)` via `eglinfo` with `gpu_inject` and `nvmem_rockchip_otp` loaded,
+> `/dev/zram0` swapping with `zstd`, WiFi on 5300 MHz, Bluetooth powered with 0009 active
+> (`mediatek: ACL TX endpoint 0x01 -> 0x02`), battery charging.
+
+#### Getting a boot log with no serial console
+
+A kernel that dies before the panel driver loads shows nothing, and UART2 means opening
+the case. What found the panic above: from a running kernel, open `/dev/watchdog0`, write
+to it once, and `kexec` into the kernel under test. `dw_wdt` is a module, so nothing feeds
+the watchdog and the board resets after about 43 s. `ramoops` (reserved at `0x110000` in the
+DTS) survives that reset with a few flipped bits, and the test kernel's whole console log is
+in `/sys/fs/pstore/console-ramoops-0` after the next normal boot. Run a known-good kernel
+with a bogus `root=` first as a control. The jump leaves the GIC ITS enabled, so NVMe never
+comes up in the test kernel: it shows everything up to the root wait, not a full boot.
 
 Install to a **second** `extlinux.conf` section and keep the known-good kernel's `Image`, DTB and
 `/lib/modules` tree untouched. **Switch by editing `DEFAULT` in `extlinux.conf`, not
